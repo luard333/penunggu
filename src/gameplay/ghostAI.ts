@@ -27,7 +27,7 @@ export class GhostAI {
   readonly mesh: THREE.Group;
   readonly profile: GhostProfile;
   readonly personality: PersonalityDef;
-  readonly homeRoom: RoomId;
+  homeRoom: RoomId;
 
   pos: Vec3;
   yaw = 0;
@@ -49,6 +49,7 @@ export class GhostAI {
   private lastSawPlayerLeft = 0;
   private compromisedHiding = false;
   private wasPlayerHiding = false;
+  private roomRelocateTimer = 95.0;
 
   memory: GhostMemory = {
     lastKnownPlayerPos: null,
@@ -342,6 +343,24 @@ export class GhostAI {
       if (this.manifestTimer <= 0) {
         this.isManifested = false;
         this.mesh.visible = false;
+      }
+    }
+
+    // Occasional room relocation on Professional+ so investigators must re-track the entity
+    if (this.state !== 'hunting' && this.difficulty.id !== 'amateur') {
+      this.roomRelocateTimer -= dt;
+      if (this.roomRelocateTimer <= 0) {
+        this.roomRelocateTimer = this.rng.range(75, 115);
+        if (this.rng.next() < 0.45) {
+          const nextRoom = rngPickRoom(
+            this.profile.roomAffinity.filter((r) => r !== this.homeRoom),
+            this.rng,
+          );
+          if (nextRoom !== this.homeRoom) {
+            this.homeRoom = nextRoom;
+            ctx.evidence.notifyRoomRelocated();
+          }
+        }
       }
     }
 

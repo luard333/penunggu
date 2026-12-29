@@ -863,11 +863,11 @@ export class GameApp {
           this.ghost.pos.z - this.player.pos.z,
         );
         const inGhostRoom = this.player.currentRoom === this.ghost.homeRoom;
-        if (inGhostRoom || dist < 6.5) {
-          this.markObjectiveComplete('confirm_radio_response');
-        }
-        if (this.evidence.tryTriggerRadioResponse(this.clockSec, dist, inGhostRoom)) {
+        const curLight = this.map.roomLights.get(this.player.currentRoom);
+        const roomLightOff = !(curLight && curLight.isOn && this.powerOn);
+        if (this.evidence.tryTriggerRadioResponse(this.clockSec, dist, inGhostRoom, roomLightOff)) {
           this.audio.playRadioResponseBurst(this.ghost.pos);
+          this.markObjectiveComplete('confirm_radio_response');
           this.showSubtitleKey('call_prompt_4', 2.8);
         }
       }
@@ -1111,8 +1111,8 @@ export class GameApp {
       }
 
       const roomLight = this.map.roomLights.get(this.player.currentRoom);
-      const inDarkRoom =
-        !(roomLight && roomLight.isOn && this.powerOn) && !this.equipment.flashlightOn;
+      const roomLightOff = !(roomLight && roomLight.isOn && this.powerOn);
+      const inDarkRoom = roomLightOff && !this.equipment.flashlightOn;
       const roomDef = ROOM_BY_ID[this.player.currentRoom];
       const isGhostRoom = this.player.currentRoom === this.ghost.homeRoom;
       const ambientTempC = this.evidence.computeRoomTempC(
@@ -1120,7 +1120,6 @@ export class GameApp {
         isGhostRoom,
         this.clockSec,
       );
-      this.lastTempC = ambientTempC;
       const isHunting = this.ghost.state === 'hunting';
 
       for (const d of this.map.doors.values()) {
@@ -1136,7 +1135,15 @@ export class GameApp {
       });
 
       this.physics.step(dt);
-      this.evidence.update(dt, this.clockSec);
+      const ghostInHomeRoom = this.ghost.getRoomId() === this.ghost.homeRoom;
+      this.evidence.update(
+        dt,
+        this.clockSec,
+        ambientTempC,
+        ghostInHomeRoom,
+        this.equipment.activeSlot === 'thermometer',
+      );
+      this.lastTempC = this.evidence.displayedTempC;
       this.ghost.update(dt, this.clockSec, {
         playerPos: this.player.pos,
         playerRoom: this.player.currentRoom,
@@ -1156,7 +1163,25 @@ export class GameApp {
         this.ghost.pos.x - this.player.pos.x,
         this.ghost.pos.z - this.player.pos.z,
       );
-      const emfLevel = this.evidence.computeEmfAt(this.player.pos, ghostDist, isHunting);
+      let hasSpikeLos = true;
+      if (this.evidence.emfSpikeTimer > 0) {
+        const spikeDist = Math.hypot(
+          this.player.pos.x - this.evidence.emfSpikePos.x,
+          this.player.pos.z - this.evidence.emfSpikePos.z,
+        );
+        if (spikeDist < 3.8) {
+          hasSpikeLos = this.physics.hasLineOfSight(
+            this.player.getEyePosition(),
+            this.evidence.emfSpikePos,
+          );
+        }
+      }
+      const emfLevel = this.evidence.computeEmfAt(
+        this.player.pos,
+        ghostDist,
+        isHunting,
+        hasSpikeLos,
+      );
       this.lastEmfLevel = emfLevel;
       if (emfLevel >= 4 && this.equipment.activeSlot === 'emf_reader') {
         this.markObjectiveComplete('trigger_emf_spike');
@@ -1171,9 +1196,10 @@ export class GameApp {
       if (
         this.equipment.radioOn &&
         this.equipment.activeSlot === 'spirit_radio' &&
-        (isGhostRoom || ghostDist < 6.0)
+        roomLightOff &&
+        (isGhostRoom || ghostDist < 5.0)
       ) {
-        if (this.evidence.tryTriggerRadioResponse(this.clockSec, ghostDist, isGhostRoom)) {
+        if (this.evidence.tryTriggerRadioResponse(this.clockSec, ghostDist, isGhostRoom, roomLightOff)) {
           this.audio.playRadioResponseBurst(this.ghost.pos);
           this.markObjectiveComplete('confirm_radio_response');
           this.showSubtitleKey('call_prompt_1', 2.4);

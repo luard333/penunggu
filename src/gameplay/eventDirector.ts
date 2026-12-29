@@ -42,7 +42,7 @@ export class EventDirector {
   reset(rng: SeededRng): void {
     this.rng = rng;
     this.eventsWitnessed = 0;
-    this.cooldownSec = 7;
+    this.cooldownSec = 24;
     this.photoAltered = false;
   }
 
@@ -72,7 +72,7 @@ export class EventDirector {
     if (this.cooldownSec > 0 || !ctx.inHouse) return;
 
     this.cooldownSec =
-      this.rng.range(9, 18) * ctx.ghost.personality.eventIntervalMult;
+      this.rng.range(18, 32) * ctx.ghost.personality.eventIntervalMult;
 
     const eventPool: ParanormalEventType[] = [
       'door_knock',
@@ -98,16 +98,22 @@ export class EventDirector {
     },
   ): void {
     this.eventsWitnessed++;
+    // Anchor physical event sources near the entity itself so EMF traces require locating the ghost
+    const ghostOrigin = {
+      x: ctx.ghost.pos.x + this.rng.range(-1.4, 1.4),
+      y: ctx.ghost.pos.y + 1.2,
+      z: ctx.ghost.pos.z + this.rng.range(-1.4, 1.4),
+    };
     const nearbyPos = {
-      x: ctx.playerPos.x + this.rng.range(-4.5, 4.5),
+      x: ctx.playerPos.x + this.rng.range(-3.8, 3.8),
       y: ctx.playerPos.y + 1.2,
-      z: ctx.playerPos.z + this.rng.range(-4.5, 4.5),
+      z: ctx.playerPos.z + this.rng.range(-3.8, 3.8),
     };
 
     switch (kind) {
       case 'door_knock':
-        ctx.audio.playParanormalKnock(nearbyPos, 3);
-        ctx.evidence.emitInteractionEmf(nearbyPos, false);
+        ctx.audio.playParanormalKnock(ghostOrigin, 3);
+        ctx.evidence.emitInteractionEmf(ghostOrigin, false);
         this.onSanityShock(3, 10);
         break;
       case 'whisper':
