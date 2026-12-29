@@ -26,20 +26,30 @@
 5. **Resolution Scaling**: `renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2) * settings.resolutionScale)`.
 
 ## 4. Coordinate & House Layout (`1 unit = 1 meter`)
-- Ground exterior terrain: `y = 0.0` (wet muddy yard + puddle zones).
-- Raised house deck: `y = 1.35` (interior ceiling eaves at `y = 4.65`, zinc gable peak at `y = 6.35`).
-- Front steps: `z = 7.8` down at `y = 0.0` up to porch edge `z = 5.4` at `y = 1.35`.
-- Investigation van safe zone: `x ∈ [-4.2, 4.2], z ∈ [14.0, 23.0]`.
-- House footprint: `x ∈ [-5.5, 5.5], z ∈ [-8.5, 5.4]`.
-  - Front Porch (`serambi`): `x ∈ [-5.5, 5.5], z ∈ [3.0, 5.4]`
-  - Living Room (`ruang_tamu`): `x ∈ [-5.5, 1.5], z ∈ [-2.0, 3.0]`
-  - Secondary Bedroom (`bilik_kedua`): `x ∈ [1.5, 5.5], z ∈ [-2.0, 3.0]`
-  - Central Hallway (`lorong`): `x ∈ [-1.5, 1.5], z ∈ [-5.5, -2.0]`
-  - Main Bedroom (`bilik_utama`): `x ∈ [-5.5, -1.5], z ∈ [-5.5, -2.0]`
-  - Storage Room (`stor`): `x ∈ [1.5, 5.5], z ∈ [-5.5, -2.0]`
-  - Kitchen (`dapur`): `x ∈ [-5.5, 1.5], z ∈ [-8.5, -5.5]`
-  - Bathroom (`bilik_air`): `x ∈ [1.5, 5.5], z ∈ [-8.5, -5.5]`
-- Rear kitchen steps: `z = -8.5` down to backyard `z = -10.9`.
+- Ground exterior terrain: `y = 0.0` across a `62.0m × 80.0m` playable compound (`x ∈ [-31.0, 31.0], z ∈ [-38.0, 42.0]`).
+- Raised house deck: `y = 1.35` (`CEILING_Y = 4.75`, zinc gable peak `ROOF_PEAK_Y = 7.05`).
+- Three wooden staircases:
+  - Front grand steps: `z = 10.0` (`y = 0.0`) up to porch edge `z = 7.4` (`y = 1.35`).
+  - West side veranda steps: `x = -12.1` (`y = 0.0`) up to side veranda `x = -9.5, z = -8.75` (`y = 1.35`).
+  - Rear kitchen steps: `z = -17.6` (`y = 0.0`) up to kitchen rear edge `z = -15.0, x = -1.5` (`y = 1.35`).
+- Investigation van safe zone: `x ∈ [-4.8, 4.8], z ∈ [26.0, 36.5]`.
+- House footprint (`19.0m × 22.4m = 425.6 m²`): `x ∈ [-9.5, 9.5], z ∈ [-15.0, 7.4]`.
+  - Front Veranda (`porch` / `Serambi Hadapan`): `x ∈ [-9.5, 9.5], z ∈ [4.2, 7.4]`
+  - Guest Parlour (`anjung` / `Anjung Tamu`): `x ∈ [-9.5, -4.0], z ∈ [-1.5, 4.2]`
+  - Main Living Hall (`living_room` / `Ruang Tamu Utama`): `x ∈ [-4.0, 4.0], z ∈ [-1.5, 4.2]`
+  - Second Bedroom (`secondary_bedroom` / `Bilik Kedua`): `x ∈ [4.0, 9.5], z ∈ [-1.5, 4.2]`
+  - Master Bedroom (`main_bedroom` / `Bilik Utama`): `x ∈ [-9.5, -2.2], z ∈ [-6.5, -1.5]`
+  - Central Gallery (`hallway` / `Lorong Tengah`): `x ∈ [-2.2, 2.2], z ∈ [-6.5, -1.5]`
+  - Sewing & Third Room (`third_bedroom` / `Bilik Ketiga`): `x ∈ [2.2, 9.5], z ∈ [-6.5, -1.5]`
+  - West Side Veranda (`side_veranda` / `Serambi Sisi Barat`): `x ∈ [-9.5, -6.8], z ∈ [-11.0, -6.5]`
+  - Dining Hall (`dining_room` / `Ruang Makan`): `x ∈ [-6.8, 2.2], z ∈ [-11.0, -6.5]`
+  - Storage Room (`storage` / `Bilik Stor`): `x ∈ [2.2, 9.5], z ∈ [-11.0, -6.5]`
+  - Wet Kitchen (`kitchen` / `Dapur`): `x ∈ [-9.5, 2.2], z ∈ [-15.0, -11.0]`
+  - Bathroom (`bathroom` / `Bilik Air`): `x ∈ [2.2, 9.5], z ∈ [-15.0, -11.0]`
+- Exterior compound structures:
+  - Enterable Orchard Shed (`orchard_shed` / `Bangsal Kebun`): `x ∈ [-22.5, -16.5], z ∈ [-11.5, -6.5]`
+  - East Coconut Yard `Wakaf` pavilion (`Pondok Rehat`): `x ∈ [15.5, 19.5], z ∈ [1.0, 5.0]`
+  - Backyard Firewood & Generator Shed (`Pondok Belakang`): `x ∈ [7.5, 13.5], z ∈ [-26.0, -21.5]` & Village Well (`Perigi Lama`) at `(-2.5, -23.5)`
 
 ## 5. Ghost AI State Machine & Pathfinding
 States: `dormant`, `wandering`, `observing`, `stalking`, `interacting`, `investigating`, `manifesting`, `deceiving`, `hunting`, `recovering`.

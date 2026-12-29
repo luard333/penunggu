@@ -35,7 +35,7 @@ export class AudioEngine {
   private ambientTimer: number | null = null;
   private silenceUntil = 0;
 
-  private listenerPos: Vec3 = { x: 0, y: 1.6, z: 18 };
+  private listenerPos: Vec3 = { x: 0, y: 1.6, z: 28 };
   private settings: GameSettings;
   private radioSource: AudioBufferSourceNode | null = null;
   private radioGain: GainNode | null = null;
@@ -308,11 +308,11 @@ export class AudioEngine {
     const t = this.ctx.currentTime;
     const angle = Math.random() * Math.PI * 2;
     const pos: Vec3 = {
-      x: Math.cos(angle) * 18,
+      x: Math.cos(angle) * 30,
       y: 0.4,
-      z: Math.sin(angle) * 18,
+      z: Math.sin(angle) * 32,
     };
-    const { input } = this.createSpatialChain(pos, 5, 40);
+    const { input } = this.createSpatialChain(pos, 6, 54);
     for (let k = 0; k < 2; k++) {
       const osc = this.ctx.createOscillator();
       const g = this.ctx.createGain();
@@ -333,11 +333,11 @@ export class AudioEngine {
   playRoofCreak(): void {
     if (!this.ctx) return;
     const pos: Vec3 = {
-      x: (Math.random() - 0.5) * 9,
-      y: 4.5,
-      z: (Math.random() - 0.5) * 10 - 1,
+      x: (Math.random() - 0.5) * 17,
+      y: 4.7,
+      z: (Math.random() - 0.5) * 20 - 3.8,
     };
-    const { input } = this.createSpatialChain(pos, 3, 24);
+    const { input } = this.createSpatialChain(pos, 3.5, 30);
     const osc = this.ctx.createOscillator();
     const g = this.ctx.createGain();
     osc.type = 'sawtooth';
@@ -682,12 +682,12 @@ export class AudioEngine {
         this.playHeartbeatBeat(intensity);
       }
     }
-    // Spatial water drip from bathroom kolam
+    // Spatial water drip from expanded bathroom kolam
     if (inHouse && performance.now() > this.silenceUntil) {
       this.dripTimer -= dt;
       if (this.dripTimer <= 0) {
         this.dripTimer = 3.2 + Math.random() * 2.4;
-        this.playWaterDrip({ x: 3.8, y: 1.9, z: -7.5 });
+        this.playWaterDrip({ x: 8.5, y: 1.95, z: -14.1 });
       }
     }
   }

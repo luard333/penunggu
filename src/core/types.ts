@@ -61,13 +61,20 @@ export type RoomId =
   | 'exterior_front'
   | 'van_safe_zone'
   | 'porch'
+  | 'side_veranda'
+  | 'anjung'
   | 'living_room'
+  | 'secondary_bedroom'
   | 'hallway'
   | 'main_bedroom'
-  | 'secondary_bedroom'
+  | 'third_bedroom'
+  | 'dining_room'
   | 'storage'
   | 'kitchen'
   | 'bathroom'
+  | 'west_orchard'
+  | 'orchard_shed'
+  | 'east_yard'
   | 'backyard';
 
 export interface Vec3 {
@@ -154,6 +161,11 @@ export interface WaypointDef {
   roomId: RoomId;
   pos: Vec3;
   neighbors: string[];
+}
+
+export interface LightSwitchDef {
+  pos: Vec3;
+  rotY: number;
 }
 
 export interface GameSettings {

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { clamp, damp } from '../core/math';
-import { getRoomAtPosition, ROOM_BY_ID } from '../data/mapLayout';
+import { getRoomAtPosition, PLAYER_SPAWN_POS, ROOM_BY_ID } from '../data/mapLayout';
 import type { AudioEngine } from '../audio/audioEngine';
 import type { PhysicsWorld } from '../physics/physicsWorld';
 import type { HidingSpotDef, RoomId, Vec3 } from '../core/types';
@@ -15,7 +15,7 @@ export interface PlayerInputState {
 }
 
 export class PlayerController {
-  pos: Vec3 = { x: 0, y: 0, z: 15.6 };
+  pos: Vec3 = { ...PLAYER_SPAWN_POS };
   yaw = 0; // 0 looks down -Z toward the house
   pitch = 0.02;
 
@@ -208,9 +208,9 @@ export class PlayerController {
       this.isSprinting =
         (this.input.sprint || this.touchSprint) && moving && !this.isCrouching && this.stamina > 8;
       if (this.isSprinting) {
-        this.stamina = Math.max(0, this.stamina - dt * 28);
+        this.stamina = Math.max(0, this.stamina - dt * 22);
       } else {
-        this.stamina = Math.min(100, this.stamina + dt * (moving ? 6.5 : 14));
+        this.stamina = Math.min(100, this.stamina + dt * (moving ? 8.5 : 15));
       }
 
       const speed = (this.isCrouching ? 1.45 : this.isSprinting ? 4.25 : 2.55) * (moving ? inputMag : 0);

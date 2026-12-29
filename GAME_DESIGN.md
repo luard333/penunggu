@@ -8,7 +8,7 @@
 - **Languages**: English (`EN`) and Bahasa Melayu (`BM`, with natural Sabah phrasing where appropriate).
 
 ## 2. Phase 1 Vertical Slice Scope
-- **Map**: `RUMAH TERBIAR` — Abandoned Sabah Kampung House on stilts (Front Porch, Living Room, Central Hallway, Main Bedroom, Secondary Bedroom, Storage Room, Kitchen, Bathroom, Backyard, Side Yards, and Investigation Van Safe Zone).
+- **Map**: `RUMAH TERBIAR` — Expanded Abandoned Sabah Kampung Homestead on stilts (`19.0m × 22.4m` elevated deck across Front Veranda, West Side Veranda, Guest Parlour / `Anjung Tamu`, Main Living Hall, Second Bedroom, Central Gallery, Master Bedroom, Sewing & Third Bedroom, Dining Hall, Storage Room, Wet Kitchen, and Bathroom, set inside a `62m × 80m` tropical compound featuring the West Banana Grove, enterable Orchard Shed / `Bangsal Kebun`, East Coconut Yard & `Wakaf` pavilion, Backyard Well & Firewood/Generator Shed, and Investigation Van Safe Zone).
 - **Ghost Roster (Phase 1)**:
   - **Pontianak** — Evidence: `EMF_5`, `SPIRIT_RADIO`, `DOOR_TRACE`
   - **Pocong** — Evidence: `FREEZING`, `SPIRIT_RADIO`, `DOOR_TRACE`

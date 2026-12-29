@@ -1,6 +1,13 @@
 import * as THREE from 'three';
 import { clamp, distXZ, SeededRng } from '../core/math';
-import { getRoomAtPosition, WAYPOINT_BY_ID, WAYPOINTS } from '../data/mapLayout';
+import {
+  getRoomAtPosition,
+  INTERIOR_ROOMS,
+  isInsideHouse,
+  ROOM_BY_ID,
+  WAYPOINT_BY_ID,
+  WAYPOINTS,
+} from '../data/mapLayout';
 import type { AudioEngine } from '../audio/audioEngine';
 import type { PhysicsWorld } from '../physics/physicsWorld';
 import type { KampungMapRuntime } from '../graphics/kampungMap';
@@ -372,6 +379,7 @@ export class GhostAI {
       const canHunt =
         ctx.prepRemainingSec <= 0 &&
         !playerInSafeZone &&
+        isInsideHouse(ctx.playerRoom) &&
         this.huntCooldown <= 0 &&
         ctx.playerSanity <= effThreshold;
 
@@ -409,19 +417,20 @@ export class GhostAI {
         const speed = hasLos || this.compromisedHiding ? this.profile.losBoostSpeed : this.profile.baseHuntSpeed;
         this.moveAlongPath(dt, speed);
 
-        // Distinct species footstep cadence (secondary clue for Professional!)
+        // Distinct species footstep cadence & surface-accurate audio (wood/tile/mud)
         this.footstepTimer -= dt;
         if (this.footstepTimer <= 0) {
+          const stepSurface = ROOM_BY_ID[this.getRoomId()]?.surface ?? 'wood';
           if (this.profile.cadenceStyle === 'heavy_double') {
             this.doubleStrideFlip = !this.doubleStrideFlip;
             this.footstepTimer = this.doubleStrideFlip ? 0.16 : this.profile.footstepIntervalSec;
-            ctx.audio.playFootstep('wood', this.doubleStrideFlip ? 0.95 : 1.25, this.pos);
+            ctx.audio.playFootstep(stepSurface, this.doubleStrideFlip ? 0.95 : 1.25, this.pos);
           } else if (this.profile.cadenceStyle === 'hop_thud') {
             this.footstepTimer = this.profile.footstepIntervalSec;
-            ctx.audio.playFootstep('wood', 1.3, this.pos);
+            ctx.audio.playFootstep(stepSurface, 1.3, this.pos);
           } else {
             this.footstepTimer = this.profile.footstepIntervalSec;
-            ctx.audio.playFootstep('wood', 0.65, this.pos);
+            ctx.audio.playFootstep(stepSurface, 0.65, this.pos);
           }
           ctx.audio.playHuntDrone(this.pos, Math.random() < 0.35);
         }
@@ -586,9 +595,22 @@ export class GhostAI {
       return;
     }
 
-    // Movable household prop knock
+    // Movable household prop knock (prefer props near the entity's current wing/room)
     if (ctx.map.movableProps.length > 0) {
-      const prop = this.rng.pick(ctx.map.movableProps);
+      const nearbyProps = ctx.map.movableProps.filter(
+        (p) => distXZ(this.pos.x, this.pos.z, p.homePos.x, p.homePos.z) < 9.5,
+      );
+      const pool =
+        nearbyProps.length > 0
+          ? nearbyProps
+          : [...ctx.map.movableProps]
+              .sort(
+                (a, b) =>
+                  distXZ(this.pos.x, this.pos.z, a.homePos.x, a.homePos.z) -
+                  distXZ(this.pos.x, this.pos.z, b.homePos.x, b.homePos.z),
+              )
+              .slice(0, 2);
+      const prop = this.rng.pick(pool);
       prop.mesh.position.x = prop.homePos.x + this.rng.range(-0.18, 0.18);
       prop.mesh.position.z = prop.homePos.z + this.rng.range(-0.18, 0.18);
       prop.mesh.rotation.y += this.rng.range(-0.7, 0.7);
@@ -614,6 +636,6 @@ export class GhostAI {
 }
 
 function rngPickRoom(affinity: RoomId[], rng: SeededRng): RoomId {
-  const usable = affinity.filter((r) => r !== 'porch' && r !== 'backyard');
-  return rng.pick(usable.length > 0 ? usable : ['living_room', 'hallway', 'main_bedroom']);
+  const usable = affinity.filter((r) => ROOM_BY_ID[r]?.isInterior);
+  return rng.pick(usable.length > 0 ? usable : INTERIOR_ROOMS);
 }

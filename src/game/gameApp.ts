@@ -12,7 +12,13 @@ import {
 import { generateContract } from '../data/contracts';
 import { DIFFICULTIES } from '../data/difficulties';
 import { GHOST_LIST, validateGhostEvidenceMatrix } from '../data/ghosts';
-import { HIDING_SPOTS, ROOM_BY_ID } from '../data/mapLayout';
+import {
+  DECK_Y,
+  FUSEBOX_POS,
+  HIDING_SPOTS,
+  PLAYER_SPAWN_POS,
+  ROOM_BY_ID,
+} from '../data/mapLayout';
 import { PERSONALITY_LIST } from '../data/personalities';
 import { EquipmentManager } from '../gameplay/equipment';
 import { EventDirector } from '../gameplay/eventDirector';
@@ -187,9 +193,9 @@ export class GameApp {
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x0b1212);
-    this.scene.fog = new THREE.FogExp2(0x101a19, 0.031);
+    this.scene.fog = new THREE.FogExp2(0x101a19, 0.024);
 
-    this.camera = new THREE.PerspectiveCamera(this.settings.fov, window.innerWidth / window.innerHeight, 0.05, 110);
+    this.camera = new THREE.PerspectiveCamera(this.settings.fov, window.innerWidth / window.innerHeight, 0.05, 150);
     this.scene.add(this.camera);
 
     this.audio = new AudioEngine(this.settings);
@@ -261,12 +267,12 @@ export class GameApp {
     this.foliage = buildTropicalFoliage(this.textures);
     this.scene.add(this.foliage.group);
 
-    this.physics = await PhysicsWorld.create({ x: 0, y: 0, z: 15.6 });
+    this.physics = await PhysicsWorld.create(PLAYER_SPAWN_POS);
     this.collectInteractables();
 
     const rng = new SeededRng(Date.now());
     this.spawnGhostForContract(rng);
-    this.ghost?.setMenuSilhouetteMode(true, { x: -3.2, y: 1.35, z: 4.15 }, false);
+    this.ghost?.setMenuSilhouetteMode(true, { x: -5.4, y: DECK_Y, z: 5.75 }, false);
 
     this.applyRendererSettings();
     this.map.updateVanMonitor({
@@ -325,13 +331,13 @@ export class GameApp {
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
     this.renderer.toneMappingExposure = 1.38 * s.brightness;
 
-    // Fog quality & far plane
+    // Fog quality & far plane tuned for expanded 62m x 80m Sabah estate
     const fogParams: Record<QualityPreset, { density: number; far: number }> = {
-      mobile_perf: { density: 0.028, far: 58 },
-      low: { density: 0.025, far: 72 },
-      medium: { density: 0.031, far: 96 },
-      high: { density: 0.034, far: 115 },
-      ultra: { density: 0.037, far: 135 },
+      mobile_perf: { density: 0.022, far: 82 },
+      low: { density: 0.02, far: 98 },
+      medium: { density: 0.024, far: 132 },
+      high: { density: 0.026, far: 152 },
+      ultra: { density: 0.028, far: 172 },
     };
     const fp = fogParams[s.fogQuality];
     this.camera.fov = s.fov;
@@ -416,7 +422,7 @@ export class GameApp {
       onFuseTrip: () => {
         this.powerOn = false;
         this.map.setFusePower(false);
-        this.audio.playSwitchClick({ x: 1.38, y: 2.8, z: -2.5 });
+        this.audio.playSwitchClick(FUSEBOX_POS);
         this.showSubtitleKey('fuse_tripped', 3.4);
       },
     });
@@ -446,7 +452,7 @@ export class GameApp {
     this.missionElapsedSec = 0;
     this.huntsSurvived = 0;
     this.journal = emptyJournal();
-    this.player.reset({ x: 0, y: 0, z: 15.6 });
+    this.player.reset(PLAYER_SPAWN_POS);
     this.equipment.reset();
     this.eventDirector.reset(rng);
     this.spawnGhostForContract(rng);
@@ -673,7 +679,7 @@ export class GameApp {
           onJournal: () => this.setScreen('journal'),
           onSettings: () => this.setScreen('settings'),
           onQuitToMenu: () => {
-            this.ghost?.setMenuSilhouetteMode(true, { x: -3.2, y: 1.35, z: 4.15 }, false);
+            this.ghost?.setMenuSilhouetteMode(true, { x: -5.4, y: DECK_Y, z: 5.75 }, false);
             this.setScreen('menu');
           },
         });
@@ -689,7 +695,7 @@ export class GameApp {
               this.setScreen('contracts');
             },
             onMenu: () => {
-              this.ghost?.setMenuSilhouetteMode(true, { x: -3.2, y: 1.35, z: 4.15 }, false);
+              this.ghost?.setMenuSilhouetteMode(true, { x: -5.4, y: DECK_Y, z: 5.75 }, false);
               this.setScreen('menu');
             },
           });
@@ -1063,16 +1069,16 @@ export class GameApp {
 
     if (isMenuBackdrop) {
       this.equipment.setHidden(true);
-      const cx = 3.2 + Math.sin(this.clockSec * 0.14) * 1.1;
-      const cz = 14.2 + Math.cos(this.clockSec * 0.1) * 0.45;
-      this.camera.position.set(cx, 2.05 + Math.sin(this.clockSec * 0.18) * 0.1, cz);
-      this.camera.lookAt(-0.65, 2.8, 1.5);
+      const cx = 4.8 + Math.sin(this.clockSec * 0.14) * 1.6;
+      const cz = 20.4 + Math.cos(this.clockSec * 0.1) * 0.7;
+      this.camera.position.set(cx, 2.38 + Math.sin(this.clockSec * 0.18) * 0.12, cz);
+      this.camera.lookAt(-0.8, 3.15, 1.8);
 
       this.menuSilhouetteTimer -= dt;
       if (this.menuSilhouetteTimer <= 0 && this.ghost) {
         this.menuSilhouetteTimer = 14 + Math.random() * 12;
         this.menuSilhouetteHideTimer = 2.6;
-        this.ghost.setMenuSilhouetteMode(true, { x: -3.2, y: 1.35, z: 4.15 }, true);
+        this.ghost.setMenuSilhouetteMode(true, { x: -5.4, y: DECK_Y, z: 5.75 }, true);
       }
       if (this.menuSilhouetteHideTimer > 0 && this.ghost) {
         this.menuSilhouetteHideTimer -= dt;
@@ -1094,7 +1100,7 @@ export class GameApp {
         audio: this.audio,
         evidence: this.evidence!,
       });
-      this.map.update(this.clockSec, dt, true, false);
+      this.map.update(this.clockSec, dt, true, false, { x: 0, y: DECK_Y, z: 3.0 });
       this.eventDirector.update(dt, {
         inHouse: false,
         ghost: this.ghost!,
@@ -1224,7 +1230,7 @@ export class GameApp {
         isMenu: false,
       });
 
-      this.map.update(this.clockSec, dt, this.powerOn, isHunting);
+      this.map.update(this.clockSec, dt, this.powerOn, isHunting, this.player.pos);
       this.audio.updateDynamicLoops(dt, this.player.fear, roomDef.isInterior, isHunting);
 
       const fearAlpha = this.settings.postProcessing
@@ -1278,9 +1284,9 @@ export class GameApp {
       false,
     );
 
-    // Only redraw & upload 512x256 Van Monitor when player is near yard/van AND values changed (~2 Hz max)
+    // Only redraw & upload 512x256 Van Monitor when player is near front driveway/van AND values changed (~2 Hz max)
     this.vanMonitorTimer += renderDt;
-    if (this.vanMonitorTimer >= 0.5 && this.player.pos.z > 8.5) {
+    if (this.vanMonitorTimer >= 0.5 && this.player.pos.z > 18.0) {
       this.vanMonitorTimer = 0;
       const hint = isHunting
         ? 'INTERFERENCE SPIKE'
