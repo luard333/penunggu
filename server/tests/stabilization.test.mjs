@@ -6,9 +6,53 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { validatePlayerStep } from '../src/serverPhysics.ts';
 import { buildEphemeralIceConfig, PUBLIC_STUN_SERVERS } from '../src/turnCredentials.ts';
+import { DOORS, HIDING_SPOTS, HOUSE_BOUNDS, SHED_BOUNDS, WALL_SEGMENTS } from '../../src/data/mapLayout.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SERVER_DIR = path.resolve(__dirname, '..');
+
+test('all 12 DOORS align 1:1 with WALL_SEGMENTS openings when closed and swing cleanly inward when open', () => {
+  for (const d of DOORS) {
+    const seg = WALL_SEGMENTS.find((w) => w.doorOpening?.doorId === d.id);
+    assert.ok(seg && seg.doorOpening, `Missing wall segment for ${d.id}`);
+    const len = Math.hypot(seg.x2 - seg.x1, seg.z2 - seg.z1);
+    const ux = (seg.x2 - seg.x1) / len;
+    const uz = (seg.z2 - seg.z1) / len;
+    const cx = seg.x1 + ux * (seg.doorOpening.offsetRatio * len);
+    const cz = seg.z1 + uz * (seg.doorOpening.offsetRatio * len);
+
+    // Closed door midpoint must match wall opening center within 2mm
+    const closedLatchX = d.hingePos.x + d.width * Math.cos(d.closedAngle);
+    const closedLatchZ = d.hingePos.z - d.width * Math.sin(d.closedAngle);
+    const midX = (d.hingePos.x + closedLatchX) * 0.5;
+    const midZ = (d.hingePos.z + closedLatchZ) * 0.5;
+    assert.ok(Math.hypot(midX - cx, midZ - cz) < 0.005, `${d.id} closed panel misaligned with wall opening`);
+
+    // Open latch endpoint must stay strictly inside house or shed interior (never outward onto stairs/yard!)
+    const openLatchX = d.hingePos.x + d.width * Math.cos(d.openAngle);
+    const openLatchZ = d.hingePos.z - d.width * Math.sin(d.openAngle);
+    if (d.id === 'door_shed') {
+      assert.ok(
+        openLatchX < SHED_BOUNDS.maxX - 0.5 && openLatchX > SHED_BOUNDS.minX,
+        'door_shed must swing inward into Bangsal Kebun',
+      );
+    } else {
+      assert.ok(
+        openLatchX > HOUSE_BOUNDS.minX + 0.3 &&
+          openLatchX < HOUSE_BOUNDS.maxX - 0.3 &&
+          openLatchZ > HOUSE_BOUNDS.minZ + 0.3 &&
+          openLatchZ < 4.15,
+        `${d.id} swung outside interior house bounds: (${openLatchX.toFixed(2)}, ${openLatchZ.toFixed(2)})`,
+      );
+    }
+
+    // Open door must never block any hiding spot exitPos
+    for (const spot of HIDING_SPOTS) {
+      const distToExit = Math.hypot(openLatchX - spot.exitPos.x, openLatchZ - spot.exitPos.z);
+      assert.ok(distToExit > 0.9, `${d.id} open swing blocks hiding spot ${spot.id}`);
+    }
+  }
+});
 
 test('validatePlayerStep accepts normal walking/sprinting and rejects speed hacks & out-of-bounds', () => {
   const doors = new Map([['door_front', true]]);

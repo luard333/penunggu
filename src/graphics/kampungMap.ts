@@ -630,16 +630,24 @@ export function buildKampungMap(textures: TextureBank): KampungMapRuntime {
     doorPanel.receiveShadow = true;
     doorPanel.userData.interact = { kind: 'door', id: d.id };
 
-    const handleMat = new THREE.MeshStandardMaterial({ color: 0x8b7355, metalness: 0.7, roughness: 0.4 });
-    const hFront = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.09, 8), handleMat);
-    hFront.rotation.x = Math.PI * 0.5;
-    hFront.position.set(d.width - 0.16, 1.0, d.thickness * 0.65);
-    const hBack = hFront.clone();
-    hBack.position.z = -d.thickness * 0.65;
-    doorPanel.add(hFront, hBack);
+    // Door handle & backplate positioned relative to doorPanel center (latch edge = +d.width * 0.5!)
+    const handleMat = new THREE.MeshStandardMaterial({ color: 0x8b7355, metalness: 0.72, roughness: 0.38 });
+    const latchX = d.width * 0.5 - 0.12;
+    const handleY = -d.height * 0.5 + 1.02;
+    for (const side of [-1, 1]) {
+      const plate = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.16, 0.012), handleMat);
+      plate.position.set(latchX, handleY, side * (d.thickness * 0.5 + 0.006));
+      const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.048, 8), handleMat);
+      stem.rotation.x = Math.PI * 0.5;
+      stem.position.set(latchX, handleY, side * (d.thickness * 0.5 + 0.028));
+      const lever = new THREE.Mesh(new THREE.BoxGeometry(0.105, 0.022, 0.02), handleMat);
+      // Lever points inward away from the latch edge toward door center
+      lever.position.set(latchX - 0.042, handleY, side * (d.thickness * 0.5 + 0.052));
+      doorPanel.add(plate, stem, lever);
+    }
 
     const traceDecal = new THREE.Mesh(new THREE.PlaneGeometry(0.32, 0.36), traceMatBase.clone());
-    traceDecal.position.set(d.width * 0.68, 1.38, d.thickness * 0.52);
+    traceDecal.position.set(d.width * 0.18, 0.18, d.thickness * 0.52);
     traceDecal.visible = false;
     const traceBack = traceDecal.clone();
     traceBack.position.z = -d.thickness * 0.52;
@@ -2306,6 +2314,15 @@ function buildHidingWardrobe(
       ? new THREE.Mesh(new THREE.PlaneGeometry(0.94, 2.04), curtainMat)
       : new THREE.Mesh(new THREE.BoxGeometry(0.92, 2.04, 0.06), woodMat);
   frontPanel.position.set(0.46, 1.02, 0);
+  if (spot.kind !== 'alcove') {
+    const wHandle = new THREE.Mesh(
+      new THREE.BoxGeometry(0.024, 0.16, 0.032),
+      new THREE.MeshStandardMaterial({ color: 0x8b7355, metalness: 0.7, roughness: 0.4 }),
+    );
+    // Placed on the latch side (+0.36 relative to frontPanel center) facing outward (+Z)
+    wHandle.position.set(0.36, 0.0, 0.042);
+    frontPanel.add(wHandle);
+  }
   frontPanel.userData.interact = { kind: 'hiding_spot', id: spot.id };
   back.userData.interact = { kind: 'hiding_spot', id: spot.id };
   doorPivot.add(frontPanel);
@@ -2356,13 +2373,21 @@ function buildInvestigationVan(
     }
   }
 
-  const doorL = new THREE.Mesh(new THREE.BoxGeometry(0.95, 1.8, 0.08), bodyMat);
-  doorL.position.set(-1.35, 1.42, vz - 2.95);
-  doorL.rotation.y = Math.PI * 0.38;
-  const doorR = doorL.clone();
-  doorR.position.x = 1.35;
-  doorR.rotation.y = -Math.PI * 0.38;
-  vanGroup.add(doorL, doorR);
+  // Rear van double doors hinged flush on the rear corner posts (±1.12, vz - 2.60) swinging OUTWARD
+  const doorPivotL = new THREE.Group();
+  doorPivotL.position.set(-1.12, 1.42, vz - 2.6);
+  const doorL = new THREE.Mesh(new THREE.BoxGeometry(1.06, 1.82, 0.07), bodyMat);
+  doorL.position.set(0.53, 0, 0);
+  doorPivotL.add(doorL);
+  doorPivotL.rotation.y = Math.PI * 0.64; // Swung outward 115° away from van rear opening
+
+  const doorPivotR = new THREE.Group();
+  doorPivotR.position.set(1.12, 1.42, vz - 2.6);
+  const doorR = new THREE.Mesh(new THREE.BoxGeometry(1.06, 1.82, 0.07), bodyMat);
+  doorR.position.set(-0.53, 0, 0);
+  doorPivotR.add(doorR);
+  doorPivotR.rotation.y = -Math.PI * 0.64; // Swung outward 115° symmetrically
+  vanGroup.add(doorPivotL, doorPivotR);
 
   const vanMonitorCanvas = document.createElement('canvas');
   vanMonitorCanvas.width = 512;
