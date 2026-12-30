@@ -207,17 +207,66 @@ function qualityOptions(selected: QualityPreset): string {
     .join('');
 }
 
+export interface VoiceSettingsContext {
+  permission: string;
+  error: string;
+  devices: MediaDeviceInfo[];
+  micTestActive: boolean;
+  inputLevel: number;
+  peers: Array<{ playerId: string; displayName: string; muted: boolean }>;
+  onRequestMic: () => void;
+  onToggleMicTest: () => void;
+  onTogglePeerMute: (playerId: string) => void;
+}
+
 export function renderSettingsPanel(opts: {
   settings: GameSettings;
+  voiceCtx?: VoiceSettingsContext;
   onChange: (next: GameSettings) => void;
   onBack: () => void;
 }): HTMLDivElement {
   const s = opts.settings;
   const lang = s.language;
+  const vc = opts.voiceCtx;
   const wrap = document.createElement('div');
   wrap.className = 'overlay-panel ui-interactive';
   const frame = document.createElement('div');
   frame.className = 'dossier-frame settings-frame';
+  const devOpts =
+    vc && vc.devices.length > 0
+      ? `<option value="">System Default Microphone</option>` +
+        vc.devices
+          .map(
+            (d, i) =>
+              `<option value="${d.deviceId}" ${s.micDeviceId === d.deviceId ? 'selected' : ''}>${d.label || `Microphone ${i + 1}`}</option>`,
+          )
+          .join('')
+      : `<option value="">System Default Microphone</option>`;
+  const peerRows =
+    vc && vc.peers.length > 0
+      ? vc.peers
+          .map(
+            (p) => `
+          <div class="voice-peer-row">
+            <span>${p.displayName}</span>
+            <button type="button" class="action-btn ghost voice-mute-peer" data-pid="${p.playerId}" style="padding:4px 10px;font-size:11px;">
+              ${p.muted ? 'UNMUTE' : 'MUTE'}
+            </button>
+          </div>`,
+          )
+          .join('')
+      : `<div class="muted" style="font-size:11px;">No teammates in room.</div>`;
+  const permLabel = vc
+    ? vc.permission === 'granted'
+      ? 'MIC READY'
+      : vc.permission === 'denied'
+        ? 'PERMISSION DENIED'
+        : vc.permission === 'unavailable'
+          ? 'UNAVAILABLE'
+          : vc.permission === 'prompting'
+            ? 'REQUESTING...'
+            : 'NOT ENABLED'
+    : 'NOT ENABLED';
   frame.innerHTML = `
     <div class="panel-header">
       <div>
@@ -325,6 +374,50 @@ export function renderSettingsPanel(opts: {
       <label class="toggle-line"><span>${t('left_handed', lang)}</span><input id="s-left" type="checkbox" ${s.leftHanded ? 'checked' : ''} /></label>
       <label class="toggle-line"><span>${t('subtitles', lang)}</span><input id="s-sub" type="checkbox" ${s.subtitles ? 'checked' : ''} /></label>
     </div>
+
+    <div class="section-label" style="margin-top:22px;">VOICE COMMUNICATION (PROXIMITY &amp; WALKIE-TALKIE)</div>
+    <div style="margin-bottom:10px;">
+      <label class="toggle-line"><span>Enable Voice Chat (WebRTC)</span><input id="s-venabled" type="checkbox" ${s.voiceEnabled ? 'checked' : ''} /></label>
+      <label class="toggle-line"><span>Self-Mute Microphone</span><input id="s-vmute" type="checkbox" ${s.selfMuted ? 'checked' : ''} /></label>
+    </div>
+    <div class="settings-grid">
+      <div class="setting-row">
+        <label>Transmission Mode</label>
+        <select id="s-vmode">
+          <option value="ptt" ${s.voiceMode === 'ptt' ? 'selected' : ''}>Push-to-Talk (V: Local · B: Radio)</option>
+          <option value="vad" ${s.voiceMode === 'vad' ? 'selected' : ''}>Voice Activation (VAD · B: Radio)</option>
+        </select>
+      </div>
+      <div class="setting-row">
+        <label>Microphone Input</label>
+        <select id="s-vdev">${devOpts}</select>
+      </div>
+      <div class="setting-row">
+        <label><span>Mic Sensitivity</span><span>${Math.round(s.micSensitivity * 100)}%</span></label>
+        <input id="s-vsens" type="range" min="0.05" max="0.95" step="0.05" value="${s.micSensitivity}" />
+      </div>
+      <div class="setting-row">
+        <label><span>Proximity Voice Volume</span><span>${Math.round(s.proximityVolume * 100)}%</span></label>
+        <input id="s-vprox" type="range" min="0" max="1.5" step="0.05" value="${s.proximityVolume}" />
+      </div>
+      <div class="setting-row">
+        <label><span>Walkie-Talkie Volume</span><span>${Math.round(s.radioVolume * 100)}%</span></label>
+        <input id="s-vradio" type="range" min="0" max="1.5" step="0.05" value="${s.radioVolume}" />
+      </div>
+      <div class="setting-row">
+        <label><span>Input Level Meter</span><span id="s-vperm">${permLabel}</span></label>
+        <div class="voice-meter-track"><div class="voice-meter-fill" id="s-vmeter" style="width:${Math.round((vc?.inputLevel ?? 0) * 100)}%"></div></div>
+      </div>
+    </div>
+    <div class="voice-actions-row">
+      <button type="button" class="action-btn ghost" id="s-vmic-enable">ENABLE MICROPHONE</button>
+      <button type="button" class="action-btn ghost" id="s-vmic-test">${vc?.micTestActive ? 'STOP MIC TEST' : 'TEST MICROPHONE'}</button>
+    </div>
+    ${vc?.error ? `<div class="voice-error-banner">${vc.error}</div>` : ''}
+    <div class="voice-peers-box">
+      <div class="panel-eyebrow" style="margin-bottom:6px;">TEAMMATE MUTE CONTROLS</div>
+      ${peerRows}
+    </div>
   `;
 
   const apply = (patch: Partial<GameSettings>) => opts.onChange({ ...s, ...patch });
@@ -399,6 +492,35 @@ export function renderSettingsPanel(opts: {
   frame.querySelector('#s-sub')!.addEventListener('change', (e) =>
     apply({ subtitles: (e.target as HTMLInputElement).checked }),
   );
+  frame.querySelector('#s-venabled')!.addEventListener('change', (e) =>
+    apply({ voiceEnabled: (e.target as HTMLInputElement).checked }),
+  );
+  frame.querySelector('#s-vmute')!.addEventListener('change', (e) =>
+    apply({ selfMuted: (e.target as HTMLInputElement).checked }),
+  );
+  frame.querySelector('#s-vmode')!.addEventListener('change', (e) =>
+    apply({ voiceMode: (e.target as HTMLSelectElement).value as 'ptt' | 'vad' }),
+  );
+  frame.querySelector('#s-vdev')!.addEventListener('change', (e) =>
+    apply({ micDeviceId: (e.target as HTMLSelectElement).value }),
+  );
+  frame.querySelector('#s-vsens')!.addEventListener('input', (e) =>
+    apply({ micSensitivity: Number((e.target as HTMLInputElement).value) }),
+  );
+  frame.querySelector('#s-vprox')!.addEventListener('input', (e) =>
+    apply({ proximityVolume: Number((e.target as HTMLInputElement).value) }),
+  );
+  frame.querySelector('#s-vradio')!.addEventListener('input', (e) =>
+    apply({ radioVolume: Number((e.target as HTMLInputElement).value) }),
+  );
+  frame.querySelector('#s-vmic-enable')?.addEventListener('click', () => vc?.onRequestMic());
+  frame.querySelector('#s-vmic-test')?.addEventListener('click', () => vc?.onToggleMicTest());
+  frame.querySelectorAll<HTMLButtonElement>('.voice-mute-peer').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const pid = btn.dataset.pid;
+      if (pid) vc?.onTogglePeerMute(pid);
+    });
+  });
 
   wrap.appendChild(frame);
   return wrap;

@@ -20,13 +20,13 @@ Created specifically for PENUNGGU during development using image generation:
 - *Note*: Spoken Malay/Sabah dialogue cues currently use subtitled atmospheric radio-garbled formant synthesis; human voice acting is planned for Phase 2.
 
 ## Original Skinned 3D Investigator Models (`public/models/`)
-Procedurally authored binary glTF 2.0 (`.glb`) skinned character assets generated via `scripts/generate_investigator_glbs.mjs` (zero third-party ripped models):
-- `investigator_amir.glb` (`55.3 KB`, 619 verts, 1,056 tris, 20 bones, 8 animation clips) — Field Lead (olive utility jacket & dark cargo trousers)
-- `investigator_farah.glb` (`59.0 KB`, 676 verts, 1,154 tris, 20 bones, 8 animation clips) — Paranormal Researcher (sculpted navy `tudung`/hijab & slate vest)
-- `investigator_daniel.glb` (`56.7 KB`, 643 verts, 1,068 tris, 20 bones, 8 animation clips) — Tech Specialist (charcoal field shirt & tan tactical cargo)
-- `investigator_maya.glb` (`58.8 KB`, 675 verts, 1,128 tris, 20 bones, 8 animation clips) — Folklorist / Archivist (burgundy utility jacket, low bun & archival satchel)
+Procedurally authored binary glTF 2.0 (`.glb`) skinned Southeast Asian human character assets with embedded procedural PBR PNG texture atlases (facial anatomy, eyes, eyebrows, lips, fabric weaves/seams) generated via `scripts/generate_investigator_glbs.mjs` (zero third-party ripped models):
+- **Amir** — `investigator_amir_high.glb` (`526.2 KB`, 7,374 tris, `1024px` atlas) / `investigator_amir_low.glb` (`224.7 KB`, 2,804 tris, `512px` atlas) — Field Lead (olive utility jacket, epaulets, dark cargo trousers, field boots)
+- **Farah** — `investigator_farah_high.glb` (`543.3 KB`, 7,370 tris, `1024px` atlas) / `investigator_farah_low.glb` (`226.8 KB`, 2,800 tris, `512px` atlas) — Paranormal Researcher (draped navy Malaysian `tudung`/hijab, slate utility vest, dark trousers)
+- **Daniel** — `investigator_daniel_high.glb` (`537.6 KB`, 7,654 tris, `1024px` atlas) / `investigator_daniel_low.glb` (`228.7 KB`, 2,900 tris, `512px` atlas) — Technical Specialist (charcoal field shirt, rolled sleeves, wristwatch, tan cargo trousers, belt pouches)
+- **Maya** — `investigator_maya_high.glb` (`547.1 KB`, 7,962 tris, `1024px` atlas) / `investigator_maya_low.glb` (`235.4 KB`, 3,072 tris, `512px` atlas) — Folklorist & Archivist (low tied-back bun, burgundy jacket, crossbody archival satchel, dark trousers)
 
-Each model embeds 8 skinned animations: `Idle`, `Walk`, `Run`, `Crouch`, `HoldEquip`, `AimFlashlight`, `Interact`, and `Death`.
+Each model uses a 22-bone skeleton (including `Jaw`, `SocketFlashlight`, and `SocketEquip`) and embeds 12 skinned animation clips: `Idle`, `Walk`, `Run`, `Crouch`, `HoldEquip`, `AimFlashlight`, `Interact`, `Radio`, `Speak`, `Frightened`, `Death`, and `Spectator`.
 
 ## Open-Source Libraries
 - **Three.js** — MIT License (3D WebGL engine)

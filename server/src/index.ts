@@ -4,18 +4,23 @@ import { Server } from 'socket.io';
 import type {
   AvatarId,
   CreateRoomPayload,
+  IceServerConfig,
   JoinRoomPayload,
   PlayerMotionUpdate,
   RoomActionAck,
+  RtcSignalPayload,
+  VoiceActivityPayload,
 } from '../../src/net/protocol.ts';
 import { AVATAR_IDS } from '../../src/net/protocol.ts';
 import type { DifficultyId, EquipmentId } from '../../src/core/types.ts';
 import { GameRoom } from './gameRoom.ts';
 import { sanitizeDisplayName, sanitizeRoomCode, SocketRateLimiter } from './rateLimiter.ts';
+import { buildEphemeralIceConfig, PUBLIC_STUN_SERVERS } from './turnCredentials.ts';
 
 const PORT = Number(process.env.PORT ?? 3001);
 const HOST = process.env.HOST ?? '0.0.0.0';
 const CORS_ORIGIN = process.env.CORS_ORIGIN ? process.env.CORS_ORIGIN.split(',') : true;
+const QA_ENABLED = process.env.ENABLE_QA_HOOKS === '1' && process.env.NODE_ENV !== 'production';
 
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
@@ -35,6 +40,8 @@ function generateRoomCode(): string {
   return `P${Date.now().toString(36).toUpperCase().slice(-5)}`;
 }
 
+// Public /ice-config returns STUN-only servers (never exposes static TURN credentials).
+// Authenticated room members request short-lived HMAC-SHA1 TURN credentials via Socket.IO `request_ice_config`.
 const httpServer = http.createServer((req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
@@ -49,11 +56,16 @@ const httpServer = http.createServer((req, res) => {
       JSON.stringify({
         ok: true,
         service: 'penunggu-multiplayer-server',
-        version: '2.0.0',
+        version: '2.1.0',
         activeRooms: rooms.size,
         uptimeSec: Math.round(process.uptime()),
       }),
     );
+    return;
+  }
+  if (req.url === '/ice-config') {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ iceServers: PUBLIC_STUN_SERVERS }));
     return;
   }
   if (req.url === '/rooms') {
@@ -322,7 +334,58 @@ io.on('connection', (socket) => {
     ack?.({ ok: true });
   });
 
+  // Phase 2.1 Stabilization: Authenticated short-lived HMAC-SHA1 TURN credentials
+  socket.on('request_ice_config', (ack?: (res: RoomActionAck<{ iceServers: IceServerConfig[]; expiresAtSec: number | null }>) => void) => {
+    if (!rateLimiter.allow(`${sid}:ice`, 6, 1)) {
+      ack?.({ ok: false, error: 'Rate limit exceeded.' });
+      return;
+    }
+    const ref = socketToRoom.get(sid);
+    const room = ref ? rooms.get(ref.roomCode) : undefined;
+    if (!ref || !room || !room.players.has(ref.playerId)) {
+      ack?.({ ok: false, error: 'Join a room before requesting relay credentials.' });
+      return;
+    }
+    const cfg = buildEphemeralIceConfig(ref.playerId);
+    ack?.({ ok: true, data: { iceServers: cfg.iceServers, expiresAtSec: cfg.expiresAtSec } });
+  });
+
+  // Phase 2.1: WebRTC Peer-to-Peer Signaling (room-scoped + server-enforced dead-player isolation!)
+  for (const sigEvent of ['rtc_offer', 'rtc_answer', 'rtc_ice'] as const) {
+    socket.on(sigEvent, (payload: RtcSignalPayload) => {
+      if (!rateLimiter.allow(`${sid}:rtc`, 60, 30)) return;
+      const ref = socketToRoom.get(sid);
+      const room = ref ? rooms.get(ref.roomCode) : undefined;
+      if (!ref || !room || !payload?.targetPlayerId) return;
+      const sender = room.players.get(ref.playerId);
+      const target = room.players.get(payload.targetPlayerId);
+      if (!sender || !target || !target.connected) return;
+      // Enforce dead-player communication restriction at the signaling/peer-routing level:
+      // Living players can ONLY signal living players; dead spectators can ONLY signal dead spectators.
+      if (room.phase === 'playing' && sender.alive !== target.alive) {
+        return;
+      }
+      io.to(target.socketId).emit(sigEvent, {
+        ...payload,
+        fromPlayerId: ref.playerId,
+      });
+    });
+  }
+
+  // Phase 2.1: Voice activity metadata for UI indicators & server-authoritative Ghost Hearing
+  socket.on('voice_activity', (payload: VoiceActivityPayload) => {
+    if (!rateLimiter.allow(`${sid}:voice`, 25, 16)) return;
+    const ref = socketToRoom.get(sid);
+    const room = ref ? rooms.get(ref.roomCode) : undefined;
+    if (!ref || !room || !payload) return;
+    room.handleVoiceActivity(ref.playerId, payload);
+  });
+
   socket.on('qa_command', (payload: { cmd: string; arg?: Record<string, unknown> }, ack?: (res: RoomActionAck) => void) => {
+    if (!QA_ENABLED) {
+      ack?.({ ok: false, error: 'QA commands are disabled in production.' });
+      return;
+    }
     const ref = socketToRoom.get(sid);
     const room = ref ? rooms.get(ref.roomCode) : undefined;
     if (!ref || !room || !payload?.cmd) {

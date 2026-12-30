@@ -1647,3 +1647,108 @@ input[type='checkbox'] {
     padding: 14px 16px;
   }
 }
+
+/* ===== Phase 2.1: Voice Chat UI, Indicators & Mobile PTT Buttons ===== */
+.voice-meter-track {
+  width: 100%;
+  height: 10px;
+  background: rgba(16, 22, 18, 0.85);
+  border: 1px solid rgba(154, 174, 152, 0.28);
+  border-radius: 3px;
+  overflow: hidden;
+  margin-top: 6px;
+}
+
+.voice-meter-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #56a868, #b8c254, #d96444);
+  transition: width 60ms linear;
+}
+
+.voice-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.voice-error-banner {
+  margin-top: 10px;
+  padding: 8px 12px;
+  border: 1px solid rgba(196, 86, 68, 0.55);
+  background: rgba(48, 16, 14, 0.72);
+  color: #f0beb4;
+  font-size: 12px;
+}
+
+.voice-peers-box {
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(154, 174, 152, 0.16);
+}
+
+.voice-peer-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 0;
+  font-size: 12px;
+  color: var(--ash);
+}
+
+.mp-voice-hud {
+  position: fixed;
+  left: max(16px, env(safe-area-inset-left, 0px));
+  top: max(84px, calc(env(safe-area-inset-top, 0px) + 74px));
+  z-index: 25;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  pointer-events: none;
+}
+
+.mp-voice-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 3px;
+  background: rgba(10, 14, 12, 0.78);
+  border: 1px solid rgba(112, 196, 130, 0.55);
+  color: #d8ead8;
+  font-family: var(--font-mono, monospace);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+}
+
+.mp-voice-chip.radio {
+  border-color: rgba(230, 146, 64, 0.75);
+  color: #f7d9b5;
+}
+
+.mp-voice-chip.muted {
+  border-color: rgba(196, 92, 82, 0.55);
+  color: #e6b4ae;
+}
+
+.mc-voice-cluster {
+  position: fixed;
+  left: calc(env(safe-area-inset-left, 0px) + 18px);
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 178px);
+  display: flex;
+  gap: 10px;
+  z-index: 28;
+  pointer-events: auto;
+}
+
+.mc-voice-btn.mc-mic-btn.active {
+  border-color: #70c482 !important;
+  box-shadow: 0 0 14px rgba(112, 196, 130, 0.45);
+  color: #c8f5d2;
+}
+
+.mc-voice-btn.mc-radio-btn.active {
+  border-color: #e59240 !important;
+  box-shadow: 0 0 14px rgba(229, 146, 64, 0.5);
+  color: #ffe0be;
+}

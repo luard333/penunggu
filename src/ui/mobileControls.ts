@@ -15,6 +15,8 @@ export interface MobileControlCallbacks {
   onJournal: () => void;
   onPause: () => void;
   onFullscreen: () => void;
+  onPttProximity?: (held: boolean) => void;
+  onPttRadio?: (held: boolean) => void;
 }
 
 export class MobileControlsOverlay {
@@ -29,6 +31,9 @@ export class MobileControlsOverlay {
   private useBtn: HTMLButtonElement;
   private sprintBtn: HTMLButtonElement;
   private crouchBtn: HTMLButtonElement;
+  private voiceCluster: HTMLDivElement;
+  private micPttBtn: HTMLButtonElement;
+  private radioPttBtn: HTMLButtonElement;
   private slotBtns: HTMLButtonElement[] = [];
 
   private joyPointerId: number | null = null;
@@ -140,7 +145,30 @@ export class MobileControlsOverlay {
       dropBtn,
     );
 
-    this.el.append(this.lookZone, this.joyZone, topBar, slotStrip, actionCluster);
+    // Phase 2.1: Dedicated mobile multiplayer hold-to-talk cluster (Local Mic + Walkie-Talkie)
+    this.voiceCluster = document.createElement('div');
+    this.voiceCluster.className = 'mc-voice-cluster hidden';
+    this.micPttBtn = this.makeHoldBtn(
+      'mc-btn mc-voice-btn mc-mic-btn',
+      `${ICONS.mic}<span class="mc-lbl">MIC</span>`,
+      'Hold to Talk (Proximity)',
+      (held) => {
+        this.micPttBtn.classList.toggle('active', held);
+        cb.onPttProximity?.(held);
+      },
+    );
+    this.radioPttBtn = this.makeHoldBtn(
+      'mc-btn mc-voice-btn mc-radio-btn',
+      `${ICONS.walkie}<span class="mc-lbl">TX</span>`,
+      'Hold to Talk (Walkie-Talkie)',
+      (held) => {
+        this.radioPttBtn.classList.toggle('active', held);
+        cb.onPttRadio?.(held);
+      },
+    );
+    this.voiceCluster.append(this.micPttBtn, this.radioPttBtn);
+
+    this.el.append(this.lookZone, this.joyZone, topBar, slotStrip, this.voiceCluster, actionCluster);
     root.appendChild(this.el);
 
     // Portrait orientation rotation prompt (shown on narrow portrait screens when mobile controls enabled)
@@ -175,6 +203,52 @@ export class MobileControlsOverlay {
       onTap();
     });
     return b;
+  }
+
+  private makeHoldBtn(
+    cls: string,
+    html: string,
+    label: string,
+    onHold: (held: boolean) => void,
+  ): HTMLButtonElement {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = cls;
+    b.innerHTML = html;
+    b.setAttribute('aria-label', label);
+    let activePtr: number | null = null;
+    b.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (activePtr !== null) return;
+      activePtr = e.pointerId;
+      try {
+        b.setPointerCapture?.(e.pointerId);
+      } catch {
+        // ignore
+      }
+      onHold(true);
+    });
+    const release = (e: PointerEvent) => {
+      if (e.pointerId !== activePtr) return;
+      activePtr = null;
+      onHold(false);
+    };
+    b.addEventListener('pointerup', release);
+    b.addEventListener('pointercancel', release);
+    b.addEventListener('lostpointercapture', () => {
+      if (activePtr !== null) {
+        activePtr = null;
+        onHold(false);
+      }
+    });
+    return b;
+  }
+
+  setMultiplayerVoiceVisible(visible: boolean, alive = true): void {
+    this.voiceCluster.classList.toggle('hidden', !visible);
+    this.radioPttBtn.disabled = !alive;
+    this.radioPttBtn.style.opacity = alive ? '1' : '0.35';
   }
 
   private bindTouchGestures(): void {

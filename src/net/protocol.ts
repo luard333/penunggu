@@ -17,39 +17,60 @@ export const AVATAR_IDS: AvatarId[] = ['amir', 'farah', 'daniel', 'maya'];
 
 export const AVATAR_META: Record<
   AvatarId,
-  { name: string; roleEn: string; roleMs: string; modelPath: string; accentHex: string }
+  {
+    name: string;
+    roleEn: string;
+    roleMs: string;
+    modelPath: string;
+    modelPathLow: string;
+    accentHex: string;
+  }
 > = {
   amir: {
     name: 'Amir',
     roleEn: 'Sabah Field Lead',
     roleMs: 'Ketua Lapangan Sabah',
-    modelPath: './models/investigator_amir.glb',
+    modelPath: './models/investigator_amir_high.glb',
+    modelPathLow: './models/investigator_amir_low.glb',
     accentHex: '#6b7d5e',
   },
   farah: {
     name: 'Farah',
     roleEn: 'Paranormal Researcher',
     roleMs: 'Penyelidik Paranormal',
-    modelPath: './models/investigator_farah.glb',
+    modelPath: './models/investigator_farah_high.glb',
+    modelPathLow: './models/investigator_farah_low.glb',
     accentHex: '#4f7380',
   },
   daniel: {
     name: 'Daniel',
     roleEn: 'Technical Specialist',
     roleMs: 'Pakar Teknikal',
-    modelPath: './models/investigator_daniel.glb',
+    modelPath: './models/investigator_daniel_high.glb',
+    modelPathLow: './models/investigator_daniel_low.glb',
     accentHex: '#7d7a6f',
   },
   maya: {
     name: 'Maya',
-    roleEn: 'Archival Investigator',
-    roleMs: 'Penyiasat Arkib',
-    modelPath: './models/investigator_maya.glb',
-    accentHex: '#7e6c54',
+    roleEn: 'Folklorist & Archivist',
+    roleMs: 'Ahli Folklor & Arkib',
+    modelPath: './models/investigator_maya_high.glb',
+    modelPathLow: './models/investigator_maya_low.glb',
+    accentHex: '#8c4b57',
   },
 };
 
-export type PlayerAnimState = 'idle' | 'walk' | 'run' | 'crouch' | 'interact' | 'dead';
+export type VoiceChannel = 'none' | 'proximity' | 'radio';
+
+export type PlayerAnimState =
+  | 'idle'
+  | 'walk'
+  | 'run'
+  | 'crouch'
+  | 'interact'
+  | 'radio'
+  | 'frightened'
+  | 'dead';
 
 export type RoomPhase = 'lobby' | 'playing' | 'results';
 
@@ -97,6 +118,8 @@ export interface PlayerMotionUpdate {
   radioOn: boolean;
   noiseLevel: number;
   hidingSpotId: string | null;
+  voiceChannel?: VoiceChannel;
+  voiceLevel?: number;
 }
 
 export interface RemotePlayerSnapshot {
@@ -121,6 +144,35 @@ export interface RemotePlayerSnapshot {
   fear: number;
   selectedGuess: GhostProfile['id'] | null;
   ownedSlots: EquipmentId[];
+  voiceChannel: VoiceChannel;
+  voiceLevel: number;
+}
+
+// Phase 2.1: WebRTC Signaling & Voice Activity Metadata (never raw audio)
+export interface RtcSignalPayload {
+  targetPlayerId: string;
+  fromPlayerId?: string;
+  sdp?: { type: string; sdp?: string };
+  candidate?: { candidate?: string; sdpMid?: string | null; sdpMLineIndex?: number | null };
+}
+
+export interface VoiceActivityPayload {
+  channel: VoiceChannel;
+  /** Normalized RMS loudness 0..1 computed locally on client. */
+  level: number;
+  speaking: boolean;
+}
+
+export interface IceServerConfig {
+  urls: string | string[];
+  username?: string;
+  credential?: string;
+}
+
+export interface PlayerReconcilePayload {
+  pos: Vec3;
+  reason: 'bounds' | 'speed' | 'collision';
+  serverTimeMs: number;
 }
 
 export interface DroppedToolNetState {

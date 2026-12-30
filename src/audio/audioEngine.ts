@@ -55,6 +55,41 @@ export class AudioEngine {
     return this.captureDest?.stream ?? null;
   }
 
+  getAudioContext(): AudioContext | null {
+    return this.ctx;
+  }
+
+  getMasterGain(): GainNode | null {
+    return this.masterGain;
+  }
+
+  getReverbNode(): ConvolverNode | null {
+    return this.reverbNode;
+  }
+
+  getCurrentReverbType(): 'exterior' | 'wood' | 'tile' {
+    return this.currentReverb;
+  }
+
+  isPathOccluded(
+    posA: Vec3,
+    posB: Vec3,
+    closedDoorSegments: Array<{ x1: number; z1: number; x2: number; z2: number }> = [],
+  ): boolean {
+    for (const w of WALL_SEGMENTS) {
+      if (!w.occludesAudio) continue;
+      if (segIntersects(posA.x, posA.z, posB.x, posB.z, w.x1, w.z1, w.x2, w.z2)) {
+        return true;
+      }
+    }
+    for (const d of closedDoorSegments) {
+      if (segIntersects(posA.x, posA.z, posB.x, posB.z, d.x1, d.z1, d.x2, d.z2)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   unlock(): void {
     if (!this.ctx) {
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
@@ -710,6 +745,131 @@ export class AudioEngine {
       g.connect(this.sfxGain);
       osc.start(t + offset);
       osc.stop(t + offset + 0.18);
+    }
+  }
+
+  /** Phase 2.1: Walkie-talkie TX start / end squelch click (distinct from Spirit Radio). */
+  playRadioClick(isStart: boolean, huntInterference = false): void {
+    if (!this.ctx || !this.sfxGain || !this.noiseBuffer) return;
+    const t = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(isStart ? 1320 : 940, t);
+    osc.frequency.exponentialRampToValueAtTime(isStart ? 1780 : 620, t + 0.045);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(0.11, t + 0.008);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.055);
+    osc.connect(g);
+    g.connect(this.sfxGain);
+    osc.start(t);
+    osc.stop(t + 0.06);
+
+    // Crisp short squelch tail
+    const noise = this.ctx.createBufferSource();
+    noise.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = huntInterference ? 1150 : 2100;
+    bp.Q.value = 1.6;
+    const ng = this.ctx.createGain();
+    ng.gain.setValueAtTime(huntInterference ? 0.08 : 0.045, t);
+    ng.gain.exponentialRampToValueAtTime(0.0001, t + (huntInterference ? 0.14 : 0.075));
+    noise.connect(bp);
+    bp.connect(ng);
+    ng.connect(this.sfxGain);
+    noise.start(t, Math.random() * 1.2, 0.15);
+  }
+
+  /** Subtle walkie-talkie carrier static pulse during radio transmission. */
+  playWalkieStaticPulse(huntInterference = false): void {
+    if (!this.ctx || !this.sfxGain || !this.noiseBuffer) return;
+    const t = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = huntInterference ? 900 + Math.random() * 1200 : 1850;
+    bp.Q.value = huntInterference ? 3.0 : 1.2;
+    const g = this.ctx.createGain();
+    const vol = huntInterference ? 0.055 : 0.014;
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(vol, t + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + (huntInterference ? 0.16 : 0.28));
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(this.sfxGain);
+    src.start(t, Math.random() * 1.5, 0.3);
+  }
+
+  /** Phase 2.1: Spatial HRTF teammate footsteps with surface-dependent timbres. */
+  playTeammateFootstep(pos: Vec3, surface: SurfaceType, isRunning: boolean): void {
+    if (!this.ctx || !this.noiseBuffer) return;
+    const { input } = this.createSpatialChain(pos, 1.2, 16);
+    const t = this.ctx.currentTime;
+    const vol = isRunning ? 0.22 : 0.13;
+
+    // Low heel thud
+    const osc = this.ctx.createOscillator();
+    osc.type = 'sine';
+    const baseHz = surface === 'wood' ? 98 : surface === 'tile' ? 145 : 72;
+    osc.frequency.setValueAtTime(baseHz + Math.random() * 14, t);
+    osc.frequency.exponentialRampToValueAtTime(baseHz * 0.45, t + 0.09);
+    const og = this.ctx.createGain();
+    og.gain.setValueAtTime(vol, t);
+    og.gain.exponentialRampToValueAtTime(0.0001, t + 0.11);
+    osc.connect(og);
+    og.connect(input);
+    osc.start(t);
+    osc.stop(t + 0.12);
+
+    // Surface texture burst (wood creak / mud squish / tile tap)
+    const n = this.ctx.createBufferSource();
+    n.buffer = this.noiseBuffer;
+    const filt = this.ctx.createBiquadFilter();
+    filt.type = 'bandpass';
+    filt.frequency.value = surface === 'wood' ? 620 : surface === 'tile' ? 2350 : 920;
+    filt.Q.value = surface === 'tile' ? 2.4 : 1.1;
+    const ng = this.ctx.createGain();
+    ng.gain.setValueAtTime(vol * 0.55, t);
+    ng.gain.exponentialRampToValueAtTime(0.0001, t + (surface === 'mud' ? 0.14 : 0.08));
+    n.connect(filt);
+    filt.connect(ng);
+    ng.connect(input);
+    n.start(t, Math.random() * 1.4, 0.15);
+  }
+
+  /**
+   * Phase 2.1: Original synthesized Malaysian Malay / Sabah atmospheric paranormal whisper
+   * (shared across all ghost species — never reveals ghost identity).
+   */
+  playMalayParanormalWhisper(pos: Vec3): void {
+    if (!this.ctx || !this.noiseBuffer) return;
+    const { input } = this.createSpatialChain(pos, 1.8, 22);
+    const t = this.ctx.currentTime;
+    // 3-syllable breathy Malay cadence (e.g. "ja-ngan ma-suk" / "ba-lik-lah")
+    const syllables = [
+      { off: 0.0, dur: 0.34, f1: 720, f2: 1450 },
+      { off: 0.38, dur: 0.30, f1: 540, f2: 1220 },
+      { off: 0.74, dur: 0.48, f1: 610, f2: 1080 },
+    ];
+    for (const syl of syllables) {
+      const st = t + syl.off;
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp1 = this.ctx.createBiquadFilter();
+      bp1.type = 'bandpass';
+      bp1.frequency.setValueAtTime(syl.f1, st);
+      bp1.frequency.linearRampToValueAtTime(syl.f2, st + syl.dur);
+      bp1.Q.value = 5.5;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.0001, st);
+      g.gain.linearRampToValueAtTime(0.15, st + syl.dur * 0.35);
+      g.gain.exponentialRampToValueAtTime(0.0001, st + syl.dur);
+      src.connect(bp1);
+      bp1.connect(g);
+      g.connect(input);
+      src.start(st, Math.random() * 1.2, syl.dur + 0.05);
     }
   }
 

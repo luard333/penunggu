@@ -10,13 +10,17 @@ import type {
 } from '../core/types';
 import type {
   AvatarId,
+  IceServerConfig,
   LobbyRoomState,
   MultiplayerMissionResult,
   PersonalHallucinationEvent,
   PlayerMotionUpdate,
+  PlayerReconcilePayload,
   PublicRoomSummary,
   RoomActionAck,
+  RtcSignalPayload,
   SharedWorldEvent,
+  VoiceChannel,
   WorldSnapshot,
 } from './protocol';
 
@@ -95,6 +99,8 @@ export interface MultiplayerClientCallbacks {
   onReturnedToLobby: (room: LobbyRoomState) => void;
   onRoomNotice: (notice: { type: string; playerName: string }) => void;
   onSessionReplaced: (reason: string) => void;
+  onRtcSignal?: (kind: 'rtc_offer' | 'rtc_answer' | 'rtc_ice', payload: RtcSignalPayload) => void;
+  onPlayerReconcile?: (payload: PlayerReconcilePayload) => void;
 }
 
 export class MultiplayerClient {
@@ -223,6 +229,19 @@ export class MultiplayerClient {
       this.currentRoomCode = null;
       this.lobbyState = null;
       this.callbacks.onSessionReplaced(payload.reason);
+    });
+
+    sock.on('rtc_offer', (payload: RtcSignalPayload) => {
+      this.callbacks.onRtcSignal?.('rtc_offer', payload);
+    });
+    sock.on('rtc_answer', (payload: RtcSignalPayload) => {
+      this.callbacks.onRtcSignal?.('rtc_answer', payload);
+    });
+    sock.on('rtc_ice', (payload: RtcSignalPayload) => {
+      this.callbacks.onRtcSignal?.('rtc_ice', payload);
+    });
+    sock.on('player_reconcile', (payload: PlayerReconcilePayload) => {
+      this.callbacks.onPlayerReconcile?.(payload);
     });
   }
 
@@ -400,6 +419,51 @@ export class MultiplayerClient {
       }
       this.socket.emit('request_extract', (res: RoomActionAck) => resolve(res ?? { ok: false }));
     });
+  }
+
+  sendRtcSignal(kind: 'rtc_offer' | 'rtc_answer' | 'rtc_ice', payload: RtcSignalPayload): void {
+    if (!this.socket?.connected) return;
+    this.socket.emit(kind, payload);
+  }
+
+  sendVoiceActivity(channel: VoiceChannel, level: number, speaking: boolean): void {
+    if (!this.socket?.connected) return;
+    this.socket.emit('voice_activity', { channel, level, speaking });
+  }
+
+  requestAuthenticatedIceServers(): Promise<{ iceServers: IceServerConfig[]; expiresAtSec: number | null }> {
+    return new Promise((resolve) => {
+      if (!this.socket?.connected) {
+        resolve({ iceServers: [], expiresAtSec: null });
+        return;
+      }
+      this.socket.emit(
+        'request_ice_config',
+        (res: RoomActionAck<{ iceServers: IceServerConfig[]; expiresAtSec: number | null }>) => {
+          if (res?.ok && res.data) {
+            resolve(res.data);
+          } else {
+            resolve({ iceServers: [], expiresAtSec: null });
+          }
+        },
+      );
+    });
+  }
+
+  async fetchIceServers(): Promise<IceServerConfig[]> {
+    // Prefer authenticated ephemeral TURN credentials when in a room; fall back to public STUN
+    if (this.socket?.connected && this.currentRoomCode) {
+      const auth = await this.requestAuthenticatedIceServers();
+      if (auth.iceServers.length > 0) return auth.iceServers;
+    }
+    try {
+      const resp = await fetch(`${this.serverUrl}/ice-config`);
+      if (!resp.ok) return [];
+      const data = (await resp.json()) as { iceServers?: IceServerConfig[] };
+      return Array.isArray(data.iceServers) ? data.iceServers : [];
+    } catch {
+      return [];
+    }
   }
 
   sendQaCommand(cmd: string, arg?: Record<string, unknown>): Promise<RoomActionAck> {

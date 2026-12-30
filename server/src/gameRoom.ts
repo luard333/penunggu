@@ -53,10 +53,12 @@ import type {
   RoomPhase,
   SharedJournalSnapshot,
   SharedWorldEvent,
+  VoiceActivityPayload,
+  VoiceChannel,
   WorldSnapshot,
 } from '../../src/net/protocol.ts';
 import { AVATAR_IDS } from '../../src/net/protocol.ts';
-import { hasServerLineOfSight } from './serverPhysics.ts';
+import { hasServerLineOfSight, validatePlayerStep } from './serverPhysics.ts';
 
 export interface ServerPlayer {
   playerId: string;
@@ -89,6 +91,10 @@ export interface ServerPlayer {
   selectedGuess: GhostSpeciesId | null;
   loadout: EquipmentId[];
   ownedSlots: EquipmentId[];
+  voiceChannel: VoiceChannel;
+  voiceLevel: number;
+  lastVoiceAlertAtSec: number;
+  lastMotionAtMs: number;
 }
 
 const INITIAL_PROPS: PropNetState[] = [
@@ -277,6 +283,10 @@ export class GameRoom {
       selectedGuess: null,
       loadout: [...defaultLoadout],
       ownedSlots: [...defaultLoadout],
+      voiceChannel: 'none',
+      voiceLevel: 0,
+      lastVoiceAlertAtSec: -10,
+      lastMotionAtMs: Date.now(),
     };
 
     this.players.set(playerId, player);
@@ -515,6 +525,10 @@ export class GameRoom {
       p.sanity = 100;
       p.fear = 6;
       p.selectedGuess = null;
+      p.voiceChannel = 'none';
+      p.voiceLevel = 0;
+      p.lastVoiceAlertAtSec = -10;
+      p.lastMotionAtMs = Date.now();
       idx++;
     }
 
@@ -566,14 +580,54 @@ export class GameRoom {
     const p = this.players.get(playerId);
     if (!p || !p.alive) return; // Dead spectators cannot move their body
 
-    // Basic anti-teleport & world bounds sanity clamp
-    const cx = clamp(Number(u.pos?.x) || 0, -31.5, 31.5);
-    const cy = clamp(Number(u.pos?.y) || 0, -0.5, 5.0);
-    const cz = clamp(Number(u.pos?.z) || 0, -38.5, 42.5);
-    p.pos = { x: cx, y: cy, z: cz };
+    const nowMs = Date.now();
+    const dtSec = Math.max(0.04, (nowMs - p.lastMotionAtMs) / 1000);
+    p.lastMotionAtMs = nowMs;
+
+    const doorOpenMap = new Map<string, boolean>();
+    for (const [k, v] of this.doors.entries()) doorOpenMap.set(k, v.isOpen);
+
+    const step = validatePlayerStep(
+      p.pos,
+      {
+        x: Number(u.pos?.x),
+        y: Number(u.pos?.y),
+        z: Number(u.pos?.z),
+      },
+      dtSec,
+      Boolean(u.isSprinting),
+      Boolean(u.isCrouching),
+      doorOpenMap,
+    );
+
+    if (!step.accepted) {
+      // Reject speed-hack / wall-clip / out-of-bounds step & send authoritative reconciliation
+      this.io.to(p.socketId).emit('player_reconcile', {
+        pos: { ...p.pos },
+        reason: step.reason ?? 'speed',
+        serverTimeMs: nowMs,
+      });
+    } else {
+      p.pos = step.pos;
+    }
+
     p.yaw = Number.isFinite(u.yaw) ? u.yaw : p.yaw;
     p.pitch = clamp(Number.isFinite(u.pitch) ? u.pitch : p.pitch, -1.4, 1.4);
-    p.anim = u.anim === 'walk' || u.anim === 'run' || u.anim === 'crouch' || u.anim === 'interact' ? u.anim : 'idle';
+    p.anim =
+      u.anim === 'walk' ||
+      u.anim === 'run' ||
+      u.anim === 'crouch' ||
+      u.anim === 'interact' ||
+      u.anim === 'radio' ||
+      u.anim === 'frightened'
+        ? u.anim
+        : 'idle';
+    if (u.voiceChannel === 'proximity' || u.voiceChannel === 'radio' || u.voiceChannel === 'none') {
+      p.voiceChannel = u.voiceChannel;
+    }
+    if (typeof u.voiceLevel === 'number') {
+      p.voiceLevel = clamp(u.voiceLevel, 0, 1);
+    }
     p.isCrouching = Boolean(u.isCrouching);
     p.isSprinting = Boolean(u.isSprinting);
     p.flashlightOn = Boolean(u.flashlightOn);
@@ -589,6 +643,75 @@ export class GameRoom {
       p.hidingSpotId = u.hidingSpotId;
     }
     p.currentRoom = getRoomAtPosition(p.pos.x, p.pos.y, p.pos.z);
+  }
+
+  /**
+   * Phase 2.1: Server-Authoritative Ghost Hearing System.
+   * Uses ONLY locally computed normalized voice metadata (never raw microphone audio).
+   * Reacts equally across all 3 ghost species so voice hearing never leaks ghost identity.
+   */
+  handleVoiceActivity(playerId: string, payload: VoiceActivityPayload): void {
+    const p = this.players.get(playerId);
+    if (!p) return;
+
+    const chan: VoiceChannel =
+      payload.channel === 'proximity' || payload.channel === 'radio' ? payload.channel : 'none';
+    const level = clamp(Number(payload.level) || 0, 0, 1);
+
+    // Dead players cannot transmit on walkie-talkie or trigger ghost hearing
+    if (!p.alive) {
+      p.voiceChannel = chan === 'radio' ? 'none' : chan;
+      p.voiceLevel = 0;
+      return;
+    }
+
+    p.voiceChannel = chan;
+    p.voiceLevel = payload.speaking ? level : 0;
+
+    if (this.phase !== 'playing' || !payload.speaking || chan === 'none') return;
+    if (p.currentRoom === 'van_safe_zone') return; // Van is safe zone
+
+    // Fair sensitivity threshold prevents punishing quiet background hum
+    const baseThreshold = this.difficultyId === 'professional' ? 0.16 : 0.22;
+    const effectiveLoudness = chan === 'radio' ? Math.max(level, 0.38) : level;
+    if (effectiveLoudness < baseThreshold) return;
+
+    // Cooldown prevents unfair spam-locking
+    const cooldownSec = this.ghostState === 'hunting' ? 0.9 : 2.6;
+    if (this.simTimeSec - p.lastVoiceAlertAtSec < cooldownSec) return;
+
+    const distToGhost = distXZ(p.pos.x, p.pos.z, this.ghostPos.x, this.ghostPos.z);
+    const doorOpenMap = new Map<string, boolean>();
+    for (const [k, v] of this.doors.entries()) doorOpenMap.set(k, v.isOpen);
+    const clearPath = hasServerLineOfSight(p.pos, this.ghostPos, doorOpenMap);
+    // Walls & closed doors attenuate ghost hearing range noticeably
+    const occlusionMult = clearPath ? 1.0 : 0.56;
+    const diffMult = this.difficultyId === 'professional' ? 1.18 : 1.0;
+    const envMult = this.powerOn ? 0.92 : 1.12; // Quieter dark house carries sound further
+    const maxHearDist = (7.5 + effectiveLoudness * 10.5) * occlusionMult * diffMult * envMult;
+
+    if (distToGhost > maxHearDist) return;
+
+    p.lastVoiceAlertAtSec = this.simTimeSec;
+
+    if (this.ghostState === 'hunting') {
+      // During hunts: speaking loudly or keying walkie-talkie nearby draws the ghost!
+      this.lastKnownPlayerPos = { ...p.pos };
+      if (p.hidingSpotId && distToGhost < 6.5) {
+        p.compromisedHiding = true;
+      }
+      this.planGhostPath(p.pos);
+    } else if (
+      this.ghostState === 'dormant' ||
+      this.ghostState === 'wandering' ||
+      this.ghostState === 'observing'
+    ) {
+      // During investigation: ghost investigates the speaker's room/location
+      this.ghostState = 'investigating';
+      this.ghostStateTimer = 5.5;
+      this.lastKnownPlayerPos = { ...p.pos };
+      this.planGhostPath(p.pos);
+    }
   }
 
   handleInteract(
@@ -749,10 +872,31 @@ export class GameRoom {
     return null;
   }
 
-  // Optional QA hooks strictly gated by process.env.ENABLE_QA_HOOKS === '1'
+  // Optional QA hooks strictly gated by ENABLE_QA_HOOKS=1 AND non-production NODE_ENV
   handleQaCommand(cmd: string, arg?: Record<string, unknown>): boolean {
-    if (process.env.ENABLE_QA_HOOKS !== '1' || this.phase !== 'playing') return false;
-    if (cmd === 'start_hunt') {
+    if (process.env.ENABLE_QA_HOOKS !== '1' || process.env.NODE_ENV === 'production' || this.phase !== 'playing') {
+      return false;
+    }
+    if (cmd === 'teleport_player') {
+      const targetId = typeof arg?.playerId === 'string' ? arg.playerId : undefined;
+      const target = targetId ? this.players.get(targetId) : undefined;
+      if (target && target.alive) {
+        const x = clamp(Number(arg?.x) || 0, -31, 31);
+        const y = clamp(Number(arg?.y) || 0, -0.4, 4.5);
+        const z = clamp(Number(arg?.z) || 0, -38, 42);
+        target.pos = { x, y, z };
+        target.currentRoom = getRoomAtPosition(x, y, z);
+        target.lastMotionAtMs = Date.now();
+        this.io.to(target.socketId).emit('player_reconcile', {
+          pos: { ...target.pos },
+          reason: 'speed',
+          serverTimeMs: Date.now(),
+        });
+        this.broadcastSnapshot();
+      }
+      return true;
+    }
+    if (cmd === 'start_hunt' || cmd === 'trigger_hunt') {
       this.prepRemainingSec = 0;
       const target = [...this.players.values()].find((p) => p.alive && p.connected);
       if (target) {
@@ -1485,6 +1629,8 @@ export class GameRoom {
       fear: Math.round(p.fear),
       selectedGuess: p.selectedGuess,
       ownedSlots: [...p.ownedSlots],
+      voiceChannel: p.voiceChannel,
+      voiceLevel: p.voiceLevel,
     }));
 
     const roomTempsC: Partial<Record<RoomId, number>> = {};

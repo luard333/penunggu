@@ -6,7 +6,9 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test:server": "node --test server/tests/stabilization.test.mjs",
+    "test:e2e": "node tests/e2e_stabilization.mjs"
   },
   "devDependencies": {
     "@types/three": "^0.188.0",

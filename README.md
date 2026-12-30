@@ -2,13 +2,13 @@
 
 Original Malaysian & Bornean first-person paranormal investigation horror game built with Three.js, TypeScript, Vite, Rapier3D, Web Audio API, and Node.js + Socket.IO authoritative multiplayer.
 
-- **Current Milestone:** **Phase 2.0 — Cross-Platform Multiplayer (1–4 Players)** (preserving expanded `RUMAH TERBIAR`, single-player mode, mobile controls, and graphics presets).
+- **Current Milestone:** **Phase 2.1 — Voice Communication, Character Overhaul & Multiplayer Immersion** (1–4 player WebRTC proximity voice + walkie-talkie, ghost hearing AI, overhauled skinned LOD investigator characters, volumetric Fresnel remote flashlights).
 - **Live Frontend (GitHub Pages):** **https://luard333.github.io/penunggu/**
   > **Note:** GitHub Pages hosts the static frontend only. Online multiplayer requires connecting the frontend to a separately hosted Node.js + Socket.IO backend (see [Online Multiplayer Deployment](#online-multiplayer-deployment)).
 
 ## Controls
-- **Desktop:** `WASD` move, `Shift` sprint, `Ctrl` crouch, `F` flashlight, `1–3` equipment, `LMB / U` use equipment, `E` interact, `G` drop equipment, `J` journal, `Q` cycle spectator camera (when dead), `Esc` pause.
-- **Mobile / Tablet:** Landscape multitouch joystick + camera drag pad + touch action buttons (`?mobile=1` forces touch layout on desktop).
+- **Desktop:** `WASD` move, `Shift` sprint, `Ctrl` crouch, `F` flashlight, `1–3` equipment, `LMB / U` use equipment, `E` interact, `G` drop equipment, `J` journal, **`V` proximity voice PTT**, **`B` walkie-talkie PTT**, `Q` cycle spectator camera (when dead), `Esc` pause.
+- **Mobile / Tablet:** Landscape multitouch joystick + camera drag pad + touch action buttons + dedicated **`MIC`** (proximity) & **`TX`** (walkie-talkie) hold-to-talk buttons (`?mobile=1` forces touch layout on desktop).
 
 ---
 
@@ -66,6 +66,22 @@ GitHub Pages is a static file host and **cannot** run the authoritative Node.js 
 | `PORT` | `3001` (or platform `$PORT`) | HTTP + Socket.IO listen port |
 | `HOST` | `0.0.0.0` | Network interface bind |
 | `CORS_ORIGIN` | `https://luard333.github.io` | Allowed frontend origin(s), comma-separated (`*` for open LAN/dev) |
+| `TURN_URL` | `turns:your-turn.example.com:5349` | Optional TURN/TURNS relay URL(s) for strict symmetric NAT / cellular networks |
+| `TURN_SHARED_SECRET` | `<coturn-static-auth-secret>` | Shared HMAC-SHA1 secret used to mint short-lived authenticated TURN credentials (never exposed on public `/ice-config`) |
+| `TURN_TTL_SEC` | `600` | Ephemeral TURN credential lifetime in seconds (`60–3600`, default `600s`) |
+
+## Automated Testing
+```bash
+# Server unit & production security tests (movement validation, HMAC TURN, prod QA lockout)
+npm run test:server
+
+# End-to-end multiplayer stabilization suite (production QA removal, VAD, mic test isolation, focus mute, reconciliation, dead-player peer isolation)
+npm run test:e2e
+```
+
+> **Important (HTTPS, WSS & TURN):**
+> - Browsers require **`https://`** (or `localhost`) for `navigator.mediaDevices.getUserMedia` microphone access. Always serve both frontend and backend over **HTTPS / WSS** in online deployments.
+> - Default Google STUN works on most home Wi-Fi routers, but **strict corporate/mobile NATs require a TURN relay** (e.g. Coturn, Metered, Cloudflare Calls, or Twilio) configured via `TURN_URL` / `ICE_SERVERS`. If voice or mic access is unavailable/denied, gameplay continues normally without disconnecting.
 
 ### Connecting the Deployed Frontend
 - **Build-time default:** Set `VITE_MULTIPLAYER_URL=https://your-penunggu-server.onrender.com` before running `npm run build` (e.g. in GitHub Actions repository variables).

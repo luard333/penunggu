@@ -53,7 +53,7 @@ export class HudOverlay {
 
     this.keyHintEl = document.createElement('div');
     this.keyHintEl.className = 'hud-key-hint';
-    this.keyHintEl.textContent = 'WASD · SHIFT · CTRL · F · 1-3 · G · E · J · ESC';
+    this.keyHintEl.textContent = 'WASD · SHIFT · CTRL · F · 1-3 · G · E · J · V MIC · B RADIO · ESC';
 
     this.slotsEl = document.createElement('div');
     this.slotsEl.className = 'hud-slots';

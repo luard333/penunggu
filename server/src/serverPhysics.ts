@@ -67,3 +67,78 @@ export function hasServerLineOfSight(
 
   return true;
 }
+
+export interface StepValidationResult {
+  accepted: boolean;
+  pos: Vec3;
+  reason?: 'bounds' | 'speed' | 'collision';
+}
+
+const WORLD_MIN_X = -31.2;
+const WORLD_MAX_X = 31.2;
+const WORLD_MIN_Z = -38.2;
+const WORLD_MAX_Z = 42.2;
+const WORLD_MIN_Y = -0.5;
+const WORLD_MAX_Y = 4.6;
+
+/**
+ * Authoritative server-side movement validation:
+ * - Enforces playable compound bounds
+ * - Enforces stance-aware speed limits (crouch / walk / sprint + network jitter tolerance)
+ * - Blocks wall-clipping and phasing through closed doors using WALL_SEGMENTS & DOORS
+ */
+export function validatePlayerStep(
+  prevPos: Vec3,
+  rawNext: Vec3,
+  dtSec: number,
+  isSprinting: boolean,
+  isCrouching: boolean,
+  doorOpenMap: Map<string, boolean>,
+): StepValidationResult {
+  const x = Number.isFinite(rawNext.x) ? rawNext.x : prevPos.x;
+  const y = Number.isFinite(rawNext.y) ? rawNext.y : prevPos.y;
+  const z = Number.isFinite(rawNext.z) ? rawNext.z : prevPos.z;
+
+  // 1. Compound bounds check
+  if (
+    x < WORLD_MIN_X ||
+    x > WORLD_MAX_X ||
+    z < WORLD_MIN_Z ||
+    z > WORLD_MAX_Z ||
+    y < WORLD_MIN_Y ||
+    y > WORLD_MAX_Y
+  ) {
+    return {
+      accepted: false,
+      pos: {
+        x: Math.max(WORLD_MIN_X, Math.min(WORLD_MAX_X, prevPos.x)),
+        y: Math.max(WORLD_MIN_Y, Math.min(WORLD_MAX_Y, prevPos.y)),
+        z: Math.max(WORLD_MIN_Z, Math.min(WORLD_MAX_Z, prevPos.z)),
+      },
+      reason: 'bounds',
+    };
+  }
+
+  // 2. Speed limit & vertical step check (with modest jitter buffer for 15 Hz client packets)
+  const clampedDt = Math.max(0.04, Math.min(0.5, dtSec));
+  const maxSpeed = isCrouching ? 2.4 : isSprinting ? 6.4 : 4.0;
+  const horizDist = Math.hypot(x - prevPos.x, z - prevPos.z);
+  const maxAllowedHoriz = maxSpeed * clampedDt + 0.65;
+  const vertDist = Math.abs(y - prevPos.y);
+  const maxAllowedVert = 2.6 * clampedDt + 0.65;
+
+  if (horizDist > maxAllowedHoriz || vertDist > maxAllowedVert) {
+    return { accepted: false, pos: { ...prevPos }, reason: 'speed' };
+  }
+
+  // 3. Wall & closed-door collision check at waist height (prevents phasing through walls/doors)
+  if (horizDist > 0.04) {
+    const fromWaist: Vec3 = { x: prevPos.x, y: prevPos.y + 0.85, z: prevPos.z };
+    const toWaist: Vec3 = { x, y: y + 0.85, z };
+    if (!hasServerLineOfSight(fromWaist, toWaist, doorOpenMap)) {
+      return { accepted: false, pos: { ...prevPos }, reason: 'collision' };
+    }
+  }
+
+  return { accepted: true, pos: { x, y, z } };
+}

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { AudioEngine } from '../audio/audioEngine';
+import { VoiceChatManager } from '../audio/voiceChat';
 import { t, type StringKey } from '../core/i18n';
 import { SeededRng } from '../core/math';
 import { loadProgression, recordCaseResult } from '../core/progression';
@@ -178,10 +179,18 @@ export class GameApp {
   private qaRecordedUrl: string | null = null;
   private qaRenderPaused = false;
 
-  // Phase 2.0 Multiplayer runtime state
+  // Phase 2.0 / 2.1 Multiplayer & Voice runtime state
   private multiplayerMode = false;
   private mpClient!: MultiplayerClient;
+  private voice!: VoiceChatManager;
   private avatars!: InvestigatorAvatarManager;
+  private mpVoiceHudEl: HTMLDivElement | null = null;
+  private remoteFootstepTimers = new Map<string, number>();
+  private qaShowcaseMode: { active: boolean; cameraPos: THREE.Vector3; lookAt: THREE.Vector3 } = {
+    active: false,
+    cameraPos: new THREE.Vector3(),
+    lookAt: new THREE.Vector3(),
+  };
   private mpDifficulty: DifficultyId = 'amateur';
   private mpIsPublic = true;
   private mpRoomCodeInput = '';
@@ -280,6 +289,8 @@ export class GameApp {
       onJournal: () => this.setScreen('journal'),
       onPause: () => this.setScreen('paused'),
       onFullscreen: () => this.toggleFullscreen(),
+      onPttProximity: (held) => this.voice?.setPttProximity(held),
+      onPttRadio: (held) => this.voice?.setPttRadio(held),
     });
 
     this.applyRendererSettings();
@@ -325,10 +336,26 @@ export class GameApp {
     this.netDroppedGroup.name = 'mp_dropped_tools';
     this.scene.add(this.netDroppedGroup);
 
+    this.voice = new VoiceChatManager(this.audio, this.settings, {
+      sendSignal: (kind, payload) => this.mpClient.sendRtcSignal(kind, payload),
+      sendVoiceActivity: (channel, level, speaking) => this.mpClient.sendVoiceActivity(channel, level, speaking),
+      onStatusChange: () => {
+        if (this.screen === 'settings') {
+          const permEl = document.getElementById('s-vperm');
+          if (permEl) permEl.textContent = this.voice.micPermission.toUpperCase();
+        }
+      },
+    });
+
     this.mpClient = new MultiplayerClient({
       onStatusChange: (status: ConnectionStatus, detail?: string) => {
         if (status === 'error' && detail) this.mpError = detail;
-        else if (status === 'connected') this.mpError = null;
+        else if (status === 'connected') {
+          this.mpError = null;
+          void this.mpClient.fetchIceServers().then((servers) => {
+            if (servers.length > 0) this.voice.setIceServers(servers);
+          });
+        }
         if (this.screen === 'multiplayer') this.setScreen('multiplayer');
       },
       onPublicRooms: () => {
@@ -337,10 +364,25 @@ export class GameApp {
         }
       },
       onLobbyState: (room) => {
+        void this.mpClient.requestAuthenticatedIceServers().then((res) => {
+          if (res.iceServers.length > 0) this.voice.setIceServers(res.iceServers);
+        });
+        this.voice.syncPeerRoster(
+          this.mpClient.playerId,
+          room.players.map((p) => ({ playerId: p.playerId, alive: true })),
+          true,
+        );
         if (this.screen === 'multiplayer') {
           this.avatars.syncLobbyPlayers(room.players);
           this.setScreen('multiplayer');
         }
+      },
+      onRtcSignal: (kind, payload) => {
+        void this.voice.handleSignal(kind, payload);
+      },
+      onPlayerReconcile: (payload) => {
+        if (!this.multiplayerMode || this.mpSpectating) return;
+        this.player.pos = { ...payload.pos };
       },
       onMissionStarted: ({ contract, snapshot }) => {
         this.startMultiplayerMission(contract, snapshot);
@@ -401,7 +443,9 @@ export class GameApp {
       ghostStateHint: 'STANDBY',
     });
 
-    this.exposeQaHook();
+    if (import.meta.env.DEV || import.meta.env.VITE_ENABLE_QA === 'true') {
+      this.exposeQaHook();
+    }
     this.setScreen('menu');
 
     const now = performance.now();
@@ -735,13 +779,44 @@ export class GameApp {
       case 'settings':
         this.overlayEl = renderSettingsPanel({
           settings: this.settings,
+          voiceCtx: {
+            permission: this.voice.micPermission,
+            error: this.voice.micError,
+            devices: this.voice.micDevices,
+            micTestActive: this.voice.micTestActive,
+            inputLevel: this.voice.currentInputLevel,
+            peers: (this.mpClient.lobbyState?.players ?? [])
+              .filter((p) => p.playerId !== this.mpClient.playerId)
+              .map((p) => ({
+                playerId: p.playerId,
+                displayName: p.displayName,
+                muted: this.voice.isPeerMuted(p.playerId),
+              })),
+            onRequestMic: () => {
+              void this.voice.enableMicrophone().then(() => {
+                if (this.screen === 'settings') this.setScreen('settings');
+              });
+            },
+            onToggleMicTest: () => {
+              this.voice.setMicTest(!this.voice.micTestActive);
+              if (this.screen === 'settings') this.setScreen('settings');
+            },
+            onTogglePeerMute: (pid) => {
+              this.voice.togglePeerMute(pid);
+              if (this.screen === 'settings') this.setScreen('settings');
+            },
+          },
           onChange: (updated) => {
             this.settings = updated;
             saveSettings(updated);
             this.applyRendererSettings();
+            this.voice.applySettings(updated);
             this.setScreen('settings');
           },
-          onBack: () => this.setScreen(this.settingsReturnScreen),
+          onBack: () => {
+            this.voice.setMicTest(false);
+            this.setScreen(this.settingsReturnScreen);
+          },
         });
         break;
 
@@ -881,10 +956,12 @@ export class GameApp {
           onLeaveRoom: () => {
             this.mpError = null;
             this.avatars.clearAll();
+            this.voice.shutdown();
             void this.mpClient.leaveRoom().then(() => this.setScreen('multiplayer'));
           },
           onBack: () => {
             this.avatars.clearAll();
+            this.voice.shutdown();
             void this.mpClient.leaveRoom().then(() => this.setScreen('menu'));
           },
         });
@@ -976,6 +1053,7 @@ export class GameApp {
               this.avatars.clearAll();
               this.clearNetDroppedTools();
               this.clearMpOverlays();
+              this.voice.shutdown();
               void this.mpClient.leaveRoom();
             }
             this.ghost?.setMenuSilhouetteMode(true, { x: -5.4, y: DECK_Y, z: 5.75 }, false);
@@ -1074,16 +1152,28 @@ export class GameApp {
     };
     window.addEventListener('pointerdown', unlockMenuAudio);
 
-    // Pause gracefully when mobile browser loses focus / backgrounds app
+    // Pause gracefully & immediately mute outgoing voice on focus loss / tab hide / unload
     document.addEventListener('visibilitychange', () => {
-      if (document.hidden && this.screen === 'playing') {
-        this.setScreen('paused');
+      if (document.hidden) {
+        this.voice?.setFocusMuted(true);
+        if (this.screen === 'playing') this.setScreen('paused');
+      } else {
+        this.voice?.setFocusMuted(false);
       }
     });
     window.addEventListener('blur', () => {
+      this.voice?.setFocusMuted(true);
       if (this.screen === 'playing' && shouldShowMobileControls(this.settings)) {
         this.setScreen('paused');
       }
+    });
+    window.addEventListener('focus', () => {
+      if (!document.hidden) {
+        this.voice?.setFocusMuted(false);
+      }
+    });
+    window.addEventListener('beforeunload', () => {
+      this.voice?.shutdown();
     });
 
     // Prevent pinch zoom & Safari gesture zoom during gameplay
@@ -1158,6 +1248,10 @@ export class GameApp {
           }
         } else if (e.code === 'KeyQ' && this.multiplayerMode && this.mpSpectating) {
           this.cycleSpectateTarget();
+        } else if (e.code === 'KeyV' && this.multiplayerMode && !e.repeat) {
+          this.voice.setPttProximity(true);
+        } else if (e.code === 'KeyB' && this.multiplayerMode && !e.repeat) {
+          this.voice.setPttRadio(true);
         } else if (e.code === 'KeyE') {
           this.performInteract();
         } else if (e.code === 'KeyJ') {
@@ -1178,6 +1272,8 @@ export class GameApp {
 
     window.addEventListener('keyup', (e) => {
       this.player.setKey(e.code, false);
+      if (e.code === 'KeyV') this.voice?.setPttProximity(false);
+      if (e.code === 'KeyB') this.voice?.setPttRadio(false);
     });
   }
 
@@ -1428,6 +1524,15 @@ export class GameApp {
     if (this.closeupActive) {
       this.equipment.setHidden(true);
       this.fearOverlay.style.opacity = '0';
+      return;
+    }
+
+    if (this.qaShowcaseMode.active) {
+      this.equipment.setHidden(true);
+      this.camera.position.copy(this.qaShowcaseMode.cameraPos);
+      this.camera.lookAt(this.qaShowcaseMode.lookAt);
+      this.avatars.update(dt);
+      this.map.update(this.clockSec, dt, true, false, this.qaShowcaseMode.lookAt);
       return;
     }
 
@@ -2055,7 +2160,126 @@ export class GameApp {
       qaMpServerQa: (cmd: string, arg?: Record<string, unknown>) => this.mpClient.sendQaCommand(cmd, arg),
       qaMpDisconnect: () => this.mpClient.disconnect(),
       qaMpReconnect: () => this.mpClient.connect(this.mpClient.serverUrl),
-      qaMpLeave: () => this.mpClient.leaveRoom(),
+      qaMpLeave: () => {
+        this.voice.shutdown();
+        return this.mpClient.leaveRoom();
+      },
+      qaOpenSettings: () => this.setScreen('settings'),
+      qaVoiceState: () => this.voice.getDebugSnapshot(),
+      qaEnableSyntheticMic: (freqHz = 235) => {
+        this.audio.unlock();
+        const ctx = this.audio.getAudioContext();
+        if (!ctx) return { ok: false };
+        const dest = ctx.createMediaStreamDestination();
+        const osc = ctx.createOscillator();
+        const mod = ctx.createOscillator();
+        const modGain = ctx.createGain();
+        const outGain = ctx.createGain();
+        osc.type = 'sawtooth';
+        osc.frequency.value = freqHz;
+        mod.type = 'sine';
+        mod.frequency.value = 4.2; // Speech-syllable cadence modulation
+        modGain.gain.value = 45;
+        outGain.gain.value = 0.22;
+        const bp = ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.value = 780;
+        bp.Q.value = 1.6;
+        mod.connect(modGain);
+        modGain.connect(osc.frequency);
+        osc.connect(bp);
+        bp.connect(outGain);
+        outGain.connect(dest);
+        osc.start();
+        mod.start();
+        this.voice.setSyntheticTestStream(dest.stream);
+        return { ok: true, freqHz };
+      },
+      qaSetPtt: (channel: 'proximity' | 'radio', held: boolean) => {
+        if (channel === 'radio') this.voice.setPttRadio(held);
+        else this.voice.setPttProximity(held);
+      },
+      qaSetVoiceMode: (mode: 'ptt' | 'vad') => {
+        this.settings.voiceMode = mode;
+        this.voice.applySettings(this.settings);
+      },
+      qaSetMicTest: (active: boolean) => this.voice.setMicTest(active),
+      qaSetFocusMuted: (muted: boolean) => this.voice.setFocusMuted(muted),
+      qaToggleSelfMute: () => this.voice.toggleSelfMute(),
+      qaTogglePeerMute: (pid: string) => this.voice.togglePeerMute(pid),
+      qaShowCharacterShowcase: (opts?: {
+        active?: boolean;
+        avatarId?: AvatarId | 'all';
+        yawDeg?: number;
+        closeUp?: boolean;
+        anims?: PlayerAnimState[];
+        flashlightOn?: boolean;
+        activeSlot?: EquipmentId | null;
+      }) => {
+        if (!opts || opts.active === false) {
+          this.qaShowcaseMode.active = false;
+          return;
+        }
+        this.qaShowcaseMode.active = true;
+        this.overlayEl?.remove();
+        this.overlayEl = null;
+        this.hud.el.classList.add('hidden');
+        this.clearMpOverlays();
+        const yawRad = ((opts.yawDeg ?? 0) * Math.PI) / 180;
+        const ids: AvatarId[] = opts.avatarId && opts.avatarId !== 'all' ? [opts.avatarId] : ['amir', 'farah', 'daniel', 'maya'];
+        const spacing = 0.92;
+        const startX = -((ids.length - 1) * spacing) * 0.5;
+        const fakeSnaps = ids.map((id, i) => {
+          const anim = opts.anims?.[i] ?? ('idle' as PlayerAnimState);
+          const isDead = anim === 'dead';
+          return {
+            playerId: `showcase_${id}`,
+            displayName: opts.anims?.[i] ? `${id.toUpperCase()} (${anim.toUpperCase()})` : id.toUpperCase(),
+            avatarId: id,
+            isHost: i === 0,
+            connected: true,
+            alive: !isDead,
+            pos: { x: startX + i * spacing, y: 0, z: 21.5 },
+            yaw: yawRad + Math.PI,
+            pitch: 0,
+            anim,
+            isCrouching: anim === 'crouch',
+            flashlightOn: opts.flashlightOn ?? false,
+            activeSlot: opts.activeSlot ?? (anim === 'radio' ? null : 'emf_reader'),
+            radioOn: false,
+            hidingSpotId: null,
+            currentRoom: 'van_safe_zone' as const,
+            inSafeZone: true,
+            sanity: 100,
+            fear: anim === 'frightened' ? 85 : 0,
+            selectedGuess: null,
+            ownedSlots: ['emf_reader' as const],
+            voiceChannel: (anim === 'radio' ? 'radio' : 'none') as 'none' | 'proximity' | 'radio',
+            voiceLevel: anim === 'radio' ? 0.6 : 0,
+          };
+        });
+        this.avatars.syncRemoteSnapshots(fakeSnaps, null, null);
+        // Add temporary soft studio rim/key light for crisp turnaround inspection
+        if (!this.scene.getObjectByName('qa_showcase_key')) {
+          const key = new THREE.DirectionalLight(0xfff4e6, 2.2);
+          key.name = 'qa_showcase_key';
+          key.position.set(2.5, 4.2, 26.5);
+          const fill = new THREE.DirectionalLight(0xbcd2e8, 1.0);
+          fill.name = 'qa_showcase_fill';
+          fill.position.set(-3.0, 2.8, 17.5);
+          this.scene.add(key, fill);
+        }
+        if (opts.closeUp) {
+          this.qaShowcaseMode.cameraPos.set(0, 1.58, 22.38);
+          this.qaShowcaseMode.lookAt.set(0, 1.54, 21.5);
+        } else if (ids.length === 1) {
+          this.qaShowcaseMode.cameraPos.set(0, 1.15, 24.0);
+          this.qaShowcaseMode.lookAt.set(0, 1.02, 21.5);
+        } else {
+          this.qaShowcaseMode.cameraPos.set(0, 1.22, 24.9);
+          this.qaShowcaseMode.lookAt.set(0, 1.02, 21.5);
+        }
+      },
     };
   }
 
@@ -2207,7 +2431,12 @@ export class GameApp {
       }
     }
 
-    // Sync 3D teammate avatars
+    // Sync 3D teammate avatars & WebRTC voice peers (with transport-level dead-player isolation!)
+    this.voice.syncPeerRoster(
+      this.mpClient.playerId,
+      snapshot.players.map((p) => ({ playerId: p.playerId, alive: p.alive })),
+      !this.mpSpectating,
+    );
     this.avatars.syncRemoteSnapshots(snapshot.players, this.mpClient.playerId, this.mpSpectateTargetId);
     this.updateMpOverlays(snapshot);
   }
@@ -2225,8 +2454,9 @@ export class GameApp {
       this.audio.playParanormalKnock(ev.pos, 2);
     } else if (ev.kind === 'whisper' && ev.pos) {
       this.audio.playWhisperEvent(ev.pos);
+      this.audio.playMalayParanormalWhisper(ev.pos);
     } else if (ev.kind === 'voice_callout' && ev.pos) {
-      this.audio.playWhisperEvent(ev.pos);
+      this.audio.playMalayParanormalWhisper(ev.pos);
       if (ev.subtitleKey) this.showSubtitleKey(ev.subtitleKey as StringKey, ev.durationSec ?? 3.4);
     } else if (ev.kind === 'phantom_steps' && ev.pos) {
       for (let i = 0; i < 4; i++) {
@@ -2253,7 +2483,7 @@ export class GameApp {
     if (!this.multiplayerMode || this.mpSpectating) return;
     this.mpHallucinationsReceived.push(ev);
     if (ev.kind === 'personal_whisper') {
-      this.audio.playWhisperEvent(ev.pos);
+      this.audio.playMalayParanormalWhisper(ev.pos);
       if (ev.subtitleKey) this.showSubtitleKey(ev.subtitleKey as StringKey, ev.durationSec);
     } else if (ev.kind === 'phantom_footsteps') {
       for (let i = 0; i < 4; i++) {
@@ -2418,17 +2648,22 @@ export class GameApp {
       });
       this.physics.step(dt);
 
+      const activeVoiceChan = this.voice.getActiveChannel();
       const anim: PlayerAnimState = !this.player.isAlive
         ? 'dead'
         : this.mpInteractPulseTimer > 0
           ? 'interact'
-          : this.player.isCrouching
-            ? 'crouch'
-            : this.player.isSprinting && this.player.noiseLevel > 0.2
-              ? 'run'
-              : this.player.noiseLevel > 0.12
-                ? 'walk'
-                : 'idle';
+          : activeVoiceChan === 'radio'
+            ? 'radio'
+            : this.player.isCrouching
+              ? 'crouch'
+              : this.player.isSprinting && this.player.noiseLevel > 0.2
+                ? 'run'
+                : this.player.noiseLevel > 0.12
+                  ? 'walk'
+                  : this.player.fear >= 72
+                    ? 'frightened'
+                    : 'idle';
 
       this.mpClient.sendMotionThrottled({
         pos: this.player.pos,
@@ -2442,6 +2677,8 @@ export class GameApp {
         radioOn: this.equipment.radioOn,
         noiseLevel: this.player.noiseLevel,
         hidingSpotId: this.player.hidingSpot?.id ?? null,
+        voiceChannel: activeVoiceChan,
+        voiceLevel: this.voice.currentInputLevel,
       });
 
       // Compute EMF from authoritative server spike + local Rapier LOS wall occlusion
@@ -2491,6 +2728,46 @@ export class GameApp {
           { x: this.camera.position.x, y: this.camera.position.y, z: this.camera.position.z },
           { x: fwd.x, y: fwd.y, z: fwd.z },
         );
+      }
+    }
+
+    // Phase 2.1: Update 3D Proximity & Walkie-Talkie WebRTC Voice + Spatial Teammate Footsteps
+    const closedDoorSegs: Array<{ x1: number; z1: number; x2: number; z2: number }> = [];
+    for (const d of this.map.doors.values()) {
+      if (!d.isOpen) {
+        const ang = d.def.closedAngle;
+        closedDoorSegs.push({
+          x1: d.def.hingePos.x,
+          z1: d.def.hingePos.z,
+          x2: d.def.hingePos.x + Math.cos(ang) * d.def.width,
+          z2: d.def.hingePos.z - Math.sin(ang) * d.def.width,
+        });
+      }
+    }
+    this.voice.update(
+      dt,
+      { x: this.camera.position.x, y: this.camera.position.y, z: this.camera.position.z },
+      !this.mpSpectating,
+      isHunting,
+      snap?.players ?? [],
+      closedDoorSegs,
+    );
+    this.mobileControls.setMultiplayerVoiceVisible(true, !this.mpSpectating);
+
+    // Spatial teammate footsteps with surface-dependent timbres
+    for (const rp of snap?.players ?? []) {
+      if (rp.playerId === this.mpClient.playerId || !rp.alive) continue;
+      if (rp.anim === 'walk' || rp.anim === 'run') {
+        const prev = this.remoteFootstepTimers.get(rp.playerId) ?? 0;
+        const next = prev - dt;
+        if (next <= 0) {
+          const isRun = rp.anim === 'run';
+          this.remoteFootstepTimers.set(rp.playerId, isRun ? 0.34 : 0.54);
+          const rRoom = ROOM_BY_ID[rp.currentRoom];
+          this.audio.playTeammateFootstep(rp.pos, rRoom?.surface ?? 'wood', isRun);
+        } else {
+          this.remoteFootstepTimers.set(rp.playerId, next);
+        }
       }
     }
 
@@ -2572,6 +2849,28 @@ export class GameApp {
       .join(' · ');
     this.mpHudStripEl.textContent = `ROOM ${this.mpClient.currentRoomCode ?? '---'} · ${this.mpClient.rttMs}ms | ${teamLines}`;
 
+    // Phase 2.1: Compact non-obstructive outgoing/incoming voice HUD chips
+    if (!this.mpVoiceHudEl) {
+      this.mpVoiceHudEl = document.createElement('div');
+      this.mpVoiceHudEl.className = 'mp-voice-hud';
+      this.uiLayer.appendChild(this.mpVoiceHudEl);
+    }
+    const chips: string[] = [];
+    const myChan = this.voice.getActiveChannel();
+    if (this.settings.selfMuted) {
+      chips.push(`<div class="mp-voice-chip muted">MIC MUTED</div>`);
+    } else if (myChan === 'radio') {
+      chips.push(`<div class="mp-voice-chip radio">TX WALKIE-TALKIE</div>`);
+    } else if (myChan === 'proximity') {
+      chips.push(`<div class="mp-voice-chip">MIC PROXIMITY</div>`);
+    }
+    for (const inc of this.voice.activeIncomingPeers) {
+      const cls = inc.channel === 'radio' ? 'mp-voice-chip radio' : 'mp-voice-chip';
+      const tag = inc.channel === 'radio' ? 'RX RADIO' : 'VOICE';
+      chips.push(`<div class="${cls}">${tag} · ${inc.displayName}</div>`);
+    }
+    this.mpVoiceHudEl.innerHTML = chips.join('');
+
     if (this.mpSpectating) {
       if (!this.spectatorBannerEl) {
         this.spectatorBannerEl = document.createElement('div');
@@ -2601,10 +2900,16 @@ export class GameApp {
       this.mpHudStripEl.remove();
       this.mpHudStripEl = null;
     }
+    if (this.mpVoiceHudEl) {
+      this.mpVoiceHudEl.remove();
+      this.mpVoiceHudEl = null;
+    }
+    this.mobileControls.setMultiplayerVoiceVisible(false, true);
   }
 
   dispose(): void {
     cancelAnimationFrame(this.rafId);
+    this.voice?.shutdown();
     this.mpClient?.disconnect();
     this.audio.dispose();
     this.textures?.dispose();

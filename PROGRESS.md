@@ -46,10 +46,22 @@ Status: **Completed & Verified (Awaiting User Approval for Phase 2.1 Proximity V
 - [x] **4 original skinned Malaysian investigator GLB avatars (`public/models/investigator_*.glb`):** Amir, Farah (with sculpted tudung), Daniel, and Maya (`55–59 KB` each, 20-bone rigs, 8 embedded clips: `Idle`, `Walk`, `Run`, `Crouch`, `HoldEquip`, `AimFlashlight`, `Interact`, `Death`), snapshot interpolation, head pitch, flashlight beam (shadow-free volumetric approximation on mobile/low/med), right-hand synced equipment
 - [x] **Cooperative investigation & shared/individual systems:** Synchronized doors, switches, fuse box, props, dropped/retrieved equipment, shared journal evidence, independent per-player ghost guess & mission results payout, individual network-scoped hallucinations (`io.to(target.socketId)`), player death & restricted spectator mode
 - [x] **Cross-platform E2E testing & review deliverables:** Completed 3 full multi-client sessions in headless Microsoft Edge (4-player desktop + mobile `?mobile=1` with mixed 60/45/30 FPS caps, 2-player 120ms latency + reconnect, host migration + tablet emulation, plus single-player regression) with `0` console/page errors, `7` screenshots, `VP8+Opus` gameplay recording, and `PENUNGGU_PHASE2_REVIEW.zip`
-- [ ] User approval before Phase 2.1 (Proximity Voice Chat)
+- [x] User approval before Phase 2.1 (Proximity Voice Chat)
 
-## Planned (Phase 2.1+)
-- **Phase 2.1:** WebRTC proximity voice chat (awaiting Phase 2.0 sign-off)
+## Phase 2.1 — Voice Communication, Character Overhaul & Multiplayer Immersion
+Status: **Completed & Verified (Awaiting User Approval for Phase 3.0)**
+
+- [x] **Recoverable Git checkpoint:** Created tag `v2.0-multiplayer-baseline` (`a4cfa2d`) prior to Phase 2.1 edits
+- [x] **WebRTC Proximity Voice Chat (`src/audio/voiceChat.ts`):** Peer-to-peer mesh (up to 4 players) over Socket.IO signaling (`rtc_offer`, `rtc_answer`, `rtc_ice`), configurable STUN/TURN (`/ice-config` + `TURN_URL`/`ICE_SERVERS`), echoCancellation/noiseSuppression/autoGainControl, 3D HRTF `PannerNode`, configurable distance curve (`0–3m` clear, `3–8m` gradual, `8–15m` faint, `>15m` inaudible), wall & closed-door lowpass occlusion (`820 Hz`), room-dependent reverb send
+- [x] **Walkie-Talkie System:** Separate long-distance radio channel (`B` on desktop, dedicated `TX` hold-to-talk on mobile), band-limited (`380–2600 Hz`) + subtle saturation + start/end squelch clicks + static bed + supernatural hunt interference, mutually exclusive with proximity channel (zero duplicate playback), distinct from Spirit Radio equipment
+- [x] **Server-Authoritative Ghost Hearing (`server/src/gameRoom.ts`):** Local RMS/VAD sends only normalized `{ channel, level, speaking }` metadata (never raw audio); ghost reacts by loudness, distance, wall/closed-door occlusion, ghost state, difficulty, and sensitivity/cooldowns across all 3 ghost species without leaking identity; mic-less players remain 100% playable
+- [x] **Voice UI & Settings:** Device selection, mic test loopback, live input volume meter, sensitivity, proximity & radio volumes, PTT / VAD mode, self-mute, per-teammate mute, compact HUD voice chips, dead-player voice restriction, graceful mic permission denial fallback, clean track shutdown on leave/disable
+- [x] **Investigator Character Overhaul & LODs (`scripts/generate_investigator_glbs.mjs`):** Replaced Phase 2.0 mannequins with 4 anatomically sculpted Southeast Asian investigators (Amir, Farah with draped navy hijab, Daniel, Maya with low bun & archival satchel), embedded `1024px`/`512px` PBR texture atlases (eyes, eyebrows, nose, lips, fabric weaves/seams), scalable Desktop (`~7.4–8.0k` tris) & Mobile (`~2.8–3.1k` tris) LODs, 22-bone rigs, 12 blended animations (`Idle`, `Walk`, `Run`, `Crouch`, `HoldEquip`, `AimFlashlight`, `Interact`, `Radio`, `Speak`, `Frightened`, `Death`, `Spectator`), head/jaw/flashlight-arm tracking
+- [x] **Flashlight & Horror Audio Upgrades:** Replaced solid remote flashlight cone with custom GLSL Fresnel soft-edged atmospheric volumetric beam shader + exact hand bone sockets; added spatial surface-dependent teammate footsteps & original synthesized Malaysian Malay/Sabah paranormal whispers
+- [x] **Multi-Client Voice & Regression Testing:** All `12/12` automated checks `PASS` (`0` console/page errors), 4-character turnarounds + close-ups + lobby + mobile HUD + voice settings screenshots + `95-second` VP8+Opus live gameplay recording packaged in `PENUNGGU_PHASE2_1_REVIEW.zip`
+- [ ] User approval before Phase 3.0
+
+## Planned (Phase 3.0+)
 - Remaining 7 entities (Toyol, Penanggal, Balan-Balan, Hantu Galah, Pelesit, Polong, Hantu Air)
 - Remaining 5 equipment items (Night Vision Camera, Motion Sensor, Audio Recorder, Photography Camera, consumables)
 - Additional maps (Abandoned School, Haunted Sabah Forest Road, Abandoned Hospital, Banana Plantation, Bornean Longhouse, Rubber Plantation)

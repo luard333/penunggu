@@ -190,6 +190,14 @@ export interface GameSettings {
   masterVolume: number;
   sfxVolume: number;
   ambientVolume: number;
+  /** Phase 2.1 Voice Chat Settings */
+  voiceEnabled: boolean;
+  voiceMode: 'ptt' | 'vad';
+  micDeviceId: string;
+  micSensitivity: number;
+  proximityVolume: number;
+  radioVolume: number;
+  selfMuted: boolean;
   language: Language;
   showFps: boolean;
   subtitles: boolean;
