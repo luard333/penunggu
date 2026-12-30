@@ -2204,17 +2204,80 @@ function buildKampungBed(
   g.add(frame, headboard, mattress, pillow, bolster);
 
   if (withNet) {
-    const net = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.18, 0.92, 2.2, 12, 1, true),
-      new THREE.MeshBasicMaterial({
-        color: 0xc2c5ba,
+    // Traditional kampung kelambu (mosquito net) suspended cleanly from ceiling beam
+    const ceilingRelY = CEILING_Y - DECK_Y; // 3.40m above raised deck
+    const hoopY = 2.62;
+    const netBottomY = 0.44;
+    const netHeight = hoopY - netBottomY;
+    const netCenterZ = -0.04;
+
+    // Suspension cord from ceiling rafter down to the rattan crown hoop (zero floating!)
+    const cordLen = Math.max(0.2, ceilingRelY - hoopY);
+    const cord = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.008, 0.008, cordLen, 6),
+      new THREE.MeshStandardMaterial({ color: 0x3f362a, roughness: 0.95 }),
+    );
+    cord.position.set(0, hoopY + cordLen * 0.5, netCenterZ);
+    g.add(cord);
+
+    // Rattan crown hoop ring
+    const hoop = new THREE.Mesh(
+      new THREE.TorusGeometry(0.24, 0.015, 8, 24),
+      new THREE.MeshStandardMaterial({ color: 0x6b543a, roughness: 0.88 }),
+    );
+    hoop.rotation.x = Math.PI * 0.5;
+    hoop.position.set(0, hoopY, netCenterZ);
+    g.add(hoop);
+
+    // Top dome cap covering the crown hoop
+    const crownCap = new THREE.Mesh(
+      new THREE.CircleGeometry(0.24, 20),
+      new THREE.MeshStandardMaterial({
+        color: 0x8f8c80,
         transparent: true,
-        opacity: 0.16,
+        opacity: 0.36,
+        roughness: 0.96,
         side: THREE.DoubleSide,
         depthWrite: false,
       }),
     );
-    net.position.set(0, 1.85, -0.05);
+    crownCap.rotation.x = -Math.PI * 0.5;
+    crownCap.position.set(0, hoopY + 0.004, netCenterZ);
+    g.add(crownCap);
+
+    // Sculpted draped sheer netting with organic pleats & natural gravity bell curve
+    // (lit MeshStandardMaterial so it never looks like an unlit glowing spotlight cone!)
+    const netGeo = new THREE.CylinderGeometry(0.24, 0.88, netHeight, 28, 12, true);
+    const pos = netGeo.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < pos.count; i++) {
+      const vx = pos.getX(i);
+      const vy = pos.getY(i); // +netHeight/2 at top .. -netHeight/2 at bottom
+      const vz = pos.getZ(i);
+      const t = 1 - (vy + netHeight * 0.5) / netHeight; // 0 at hoop, 1 at bed edge
+      const ang = Math.atan2(vz, vx);
+      // Natural curved drape (flares smoothly near top then hangs down around the mattress)
+      const targetR = 0.24 + Math.pow(t, 0.58) * 0.64;
+      // Soft vertical fabric pleats deepening toward the hem
+      const pleat = (Math.sin(ang * 10) * 0.032 + Math.cos(ang * 5 + 0.6) * 0.018) * Math.pow(t, 0.8);
+      // Slight elliptical stretch along bed length (Z) vs width (X)
+      const rx = (targetR + pleat) * 0.86;
+      const rz = (targetR + pleat) * 1.12;
+      pos.setX(i, Math.cos(ang) * rx);
+      pos.setZ(i, Math.sin(ang) * rz);
+    }
+    netGeo.computeVertexNormals();
+
+    const netMat = new THREE.MeshStandardMaterial({
+      color: 0x9b988b,
+      roughness: 0.96,
+      metalness: 0.0,
+      transparent: true,
+      opacity: 0.28,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const net = new THREE.Mesh(netGeo, netMat);
+    net.position.set(0, netBottomY + netHeight * 0.5, netCenterZ);
     g.add(net);
   }
   return g;
