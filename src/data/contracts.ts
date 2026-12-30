@@ -1,4 +1,4 @@
-import { SeededRng } from '../core/math';
+import { SeededRng } from '../core/math.ts';
 import type { ContractDef, DifficultyId, OptionalObjective } from '../core/types';
 
 const INCIDENTS = [

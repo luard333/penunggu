@@ -26,8 +26,18 @@ import { buildEvidencePlan, EvidenceSystem } from '../gameplay/evidence';
 import { GhostAI } from '../gameplay/ghostAI';
 import { PlayerController } from '../gameplay/player';
 import { buildTropicalFoliage, type FoliageController } from '../graphics/foliage';
+import { InvestigatorAvatarManager } from '../graphics/investigatorAvatars';
 import { buildKampungMap, type KampungMapRuntime } from '../graphics/kampungMap';
 import { createTextureBank, type TextureBank } from '../graphics/textures';
+import { MultiplayerClient, type ConnectionStatus } from '../net/multiplayerClient';
+import type {
+  AvatarId,
+  MultiplayerMissionResult,
+  PersonalHallucinationEvent,
+  PlayerAnimState,
+  SharedWorldEvent,
+  WorldSnapshot,
+} from '../net/protocol';
 import { PhysicsWorld } from '../physics/physicsWorld';
 import { HudOverlay } from '../ui/hud';
 import { renderJournalPanel } from '../ui/journal';
@@ -40,6 +50,10 @@ import {
   renderSettingsPanel,
   renderSimpleInfoPanel,
 } from '../ui/menu';
+import {
+  renderMultiplayerLobbyPanel,
+  renderMultiplayerResultsPanel,
+} from '../ui/multiplayerLobby';
 import { MobileControlsOverlay } from '../ui/mobileControls';
 import type {
   AppScreen,
@@ -164,6 +178,33 @@ export class GameApp {
   private qaRecordedUrl: string | null = null;
   private qaRenderPaused = false;
 
+  // Phase 2.0 Multiplayer runtime state
+  private multiplayerMode = false;
+  private mpClient!: MultiplayerClient;
+  private avatars!: InvestigatorAvatarManager;
+  private mpDifficulty: DifficultyId = 'amateur';
+  private mpIsPublic = true;
+  private mpRoomCodeInput = '';
+  private mpError: string | null = null;
+  private mpCopiedToast = false;
+  private mpSnapshot: WorldSnapshot | null = null;
+  private mpLastResult: MultiplayerMissionResult | null = null;
+  private mpLastGhostFootstepSeq = 0;
+  private mpSnapshotsReceived = 0;
+  private mpHallucinationsReceived: PersonalHallucinationEvent[] = [];
+  private mpInteractPulseTimer = 0;
+  private mpSpectating = false;
+  private mpSpectateTargetId: string | null = null;
+  private netGhostMesh!: THREE.Group;
+  private netGhostTargetPos = new THREE.Vector3();
+  private netGhostTargetYaw = 0;
+  private hallucinationMesh!: THREE.Group;
+  private hallucinationVisibleTimer = 0;
+  private netDroppedGroup = new THREE.Group();
+  private netDroppedMeshes = new Map<string, THREE.Group>();
+  private spectatorBannerEl: HTMLDivElement | null = null;
+  private mpHudStripEl: HTMLDivElement | null = null;
+
   constructor() {
     this.canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
     this.uiLayer = document.getElementById('ui-layer')!;
@@ -218,6 +259,10 @@ export class GameApp {
       },
       onUseTool: () => this.handleUseTool(),
       onDropTool: () => {
+        if (this.multiplayerMode) {
+          this.handleMultiplayerDropTool();
+          return;
+        }
         const dropped = this.equipment.dropActiveTool(
           this.player.pos,
           this.player.getForwardVector(),
@@ -267,6 +312,78 @@ export class GameApp {
     this.foliage = buildTropicalFoliage(this.textures);
     this.scene.add(this.foliage.group);
 
+    this.avatars = new InvestigatorAvatarManager(this.scene);
+    this.avatars.preloadAll();
+    this.netGhostMesh = this.buildNeutralShadowMesh();
+    this.netGhostMesh.visible = false;
+    this.scene.add(this.netGhostMesh);
+
+    this.hallucinationMesh = this.buildNeutralShadowMesh();
+    this.hallucinationMesh.visible = false;
+    this.scene.add(this.hallucinationMesh);
+
+    this.netDroppedGroup.name = 'mp_dropped_tools';
+    this.scene.add(this.netDroppedGroup);
+
+    this.mpClient = new MultiplayerClient({
+      onStatusChange: (status: ConnectionStatus, detail?: string) => {
+        if (status === 'error' && detail) this.mpError = detail;
+        else if (status === 'connected') this.mpError = null;
+        if (this.screen === 'multiplayer') this.setScreen('multiplayer');
+      },
+      onPublicRooms: () => {
+        if (this.screen === 'multiplayer' && !this.mpClient.lobbyState) {
+          this.setScreen('multiplayer');
+        }
+      },
+      onLobbyState: (room) => {
+        if (this.screen === 'multiplayer') {
+          this.avatars.syncLobbyPlayers(room.players);
+          this.setScreen('multiplayer');
+        }
+      },
+      onMissionStarted: ({ contract, snapshot }) => {
+        this.startMultiplayerMission(contract, snapshot);
+      },
+      onWorldSnapshot: (snapshot) => {
+        this.applyMultiplayerSnapshot(snapshot);
+      },
+      onWorldEvent: (ev) => {
+        this.handleMultiplayerWorldEvent(ev);
+      },
+      onPersonalHallucination: (ev) => {
+        this.handlePersonalHallucination(ev);
+      },
+      onPlayerDied: (payload) => {
+        this.handleMultiplayerPlayerDied(payload);
+      },
+      onMissionResults: (result) => {
+        this.finishMultiplayerMission(result);
+      },
+      onReturnedToLobby: (room) => {
+        this.multiplayerMode = false;
+        this.mpSpectating = false;
+        this.mpSpectateTargetId = null;
+        this.mpSnapshot = null;
+        this.netGhostMesh.visible = false;
+        this.hallucinationMesh.visible = false;
+        this.clearNetDroppedTools();
+        this.clearMpOverlays();
+        this.avatars.syncLobbyPlayers(room.players);
+        this.setScreen('multiplayer');
+      },
+      onRoomNotice: (notice) => {
+        this.subtitleText = `${notice.playerName} disconnected`;
+        this.subtitleTimer = 3.0;
+      },
+      onSessionReplaced: (reason) => {
+        this.mpError = reason;
+        this.multiplayerMode = false;
+        this.clearMpOverlays();
+        this.setScreen('multiplayer');
+      },
+    });
+
     this.physics = await PhysicsWorld.create(PLAYER_SPAWN_POS);
     this.collectInteractables();
 
@@ -297,6 +414,11 @@ export class GameApp {
   private collectInteractables(): void {
     this.interactables = [];
     this.map.group.traverse((obj) => {
+      if (obj.userData.interact) {
+        this.interactables.push(obj);
+      }
+    });
+    this.netDroppedGroup.traverse((obj) => {
       if (obj.userData.interact) {
         this.interactables.push(obj);
       }
@@ -365,6 +487,7 @@ export class GameApp {
 
     // Equipment optics quality (dual-beam + shadow on high/ultra only)
     this.equipment?.applyGraphicsSettings(s.quality, s.shadowQuality);
+    this.avatars?.setQuality(s.quality);
 
     // Film grain & color grading toggle
     document.body.classList.toggle('pp-off', !s.postProcessing);
@@ -429,6 +552,14 @@ export class GameApp {
   }
 
   private startInvestigation(): void {
+    this.multiplayerMode = false;
+    this.mpSpectating = false;
+    this.mpSpectateTargetId = null;
+    this.netGhostMesh.visible = false;
+    this.hallucinationMesh.visible = false;
+    this.avatars?.clearAll();
+    this.clearNetDroppedTools();
+    this.clearMpOverlays();
     this.audio.unlock();
     this.audio.stopMenuMusic();
 
@@ -615,12 +746,147 @@ export class GameApp {
         break;
 
       case 'multiplayer':
-        this.overlayEl = renderSimpleInfoPanel({
-          eyebrow: t('planned_phase2', lang),
-          title: t('menu_multiplayer', lang),
-          body: t('mp_desc', lang),
-          backLabel: t('back', lang),
-          onBack: () => this.setScreen('menu'),
+        if (this.mpClient.status === 'disconnected') {
+          this.mpClient.connect();
+        }
+        if (this.mpClient.lobbyState) {
+          this.avatars.syncLobbyPlayers(this.mpClient.lobbyState.players);
+        } else {
+          this.avatars.clearAll();
+        }
+        this.overlayEl = renderMultiplayerLobbyPanel({
+          lang,
+          status: this.mpClient.status,
+          statusDetail: this.mpClient.statusDetail,
+          serverUrl: this.mpClient.serverUrl,
+          displayName: this.mpClient.lastDisplayName,
+          selectedAvatar: this.mpClient.lastAvatarId,
+          selectedDifficulty: this.mpDifficulty,
+          isPublic: this.mpIsPublic,
+          roomCodeInput: this.mpRoomCodeInput,
+          errorMessage: this.mpError,
+          copiedToast: this.mpCopiedToast,
+          playerId: this.mpClient.playerId,
+          lobby: this.mpClient.lobbyState,
+          publicRooms: this.mpClient.publicRooms,
+          onConnectServer: (url) => {
+            this.mpError = null;
+            this.mpClient.connect(url);
+            this.setScreen('multiplayer');
+          },
+          onChangeName: (name) => {
+            this.mpClient.lastDisplayName = name;
+          },
+          onSelectAvatar: (avatar) => {
+            this.mpClient.lastAvatarId = avatar;
+            if (this.mpClient.lobbyState) {
+              void this.mpClient.updatePlayerChoice({ avatarId: avatar }).then((res) => {
+                if (!res.ok && res.error) {
+                  this.mpError = res.error;
+                  this.setScreen('multiplayer');
+                }
+              });
+            } else {
+              this.setScreen('multiplayer');
+            }
+          },
+          onSelectDifficulty: (diff) => {
+            this.mpDifficulty = diff;
+            if (this.mpClient.lobbyState) {
+              void this.mpClient.updateLobbySettings({ difficultyId: diff });
+            } else {
+              this.setScreen('multiplayer');
+            }
+          },
+          onTogglePublic: (isPub) => {
+            this.mpIsPublic = isPub;
+            if (this.mpClient.lobbyState) {
+              void this.mpClient.updateLobbySettings({ isPublic: isPub });
+            } else {
+              this.setScreen('multiplayer');
+            }
+          },
+          onChangeRoomCodeInput: (code) => {
+            this.mpRoomCodeInput = code;
+          },
+          onCreateRoom: () => {
+            this.mpError = null;
+            const platform = shouldShowMobileControls(this.settings) ? 'mobile' : 'desktop';
+            void this.mpClient
+              .createRoom({
+                displayName: this.mpClient.lastDisplayName,
+                avatarId: this.mpClient.lastAvatarId,
+                isPublic: this.mpIsPublic,
+                difficultyId: this.mpDifficulty,
+                platform,
+              })
+              .then((res) => {
+                if (!res.ok) this.mpError = res.error ?? 'Failed to create room.';
+                this.setScreen('multiplayer');
+              });
+          },
+          onJoinRoom: (code) => {
+            this.mpError = null;
+            const platform = shouldShowMobileControls(this.settings) ? 'mobile' : 'desktop';
+            void this.mpClient
+              .joinRoom({
+                roomCode: code,
+                displayName: this.mpClient.lastDisplayName,
+                avatarId: this.mpClient.lastAvatarId,
+                platform,
+              })
+              .then((res) => {
+                if (!res.ok) {
+                  this.mpError = res.error ?? 'Could not join room.';
+                  this.setScreen('multiplayer');
+                } else if (res.data?.reconnected && res.data.snapshot) {
+                  this.startMultiplayerMission(this.contract, res.data.snapshot);
+                } else {
+                  this.setScreen('multiplayer');
+                }
+              });
+          },
+          onRefreshPublic: () => this.mpClient.refreshPublicRooms(),
+          onCopyCode: (code) => {
+            void navigator.clipboard?.writeText(code).catch(() => {});
+            this.mpCopiedToast = true;
+            this.setScreen('multiplayer');
+            window.setTimeout(() => {
+              this.mpCopiedToast = false;
+              if (this.screen === 'multiplayer') this.setScreen('multiplayer');
+            }, 1500);
+          },
+          onToggleReady: () => {
+            const me = this.mpClient.lobbyState?.players.find((p) => p.playerId === this.mpClient.playerId);
+            void this.mpClient.updatePlayerChoice({ ready: !me?.ready });
+          },
+          onToggleLoadout: (eq) => {
+            const me = this.mpClient.lobbyState?.players.find((p) => p.playerId === this.mpClient.playerId);
+            if (!me) return;
+            const next = me.loadout.includes(eq)
+              ? me.loadout.filter((x) => x !== eq)
+              : [...me.loadout, eq];
+            if (next.length === 0) return;
+            void this.mpClient.updatePlayerChoice({ loadout: next });
+          },
+          onStartMission: () => {
+            this.mpError = null;
+            void this.mpClient.startMission().then((res) => {
+              if (!res.ok) {
+                this.mpError = res.error ?? 'Unable to deploy.';
+                this.setScreen('multiplayer');
+              }
+            });
+          },
+          onLeaveRoom: () => {
+            this.mpError = null;
+            this.avatars.clearAll();
+            void this.mpClient.leaveRoom().then(() => this.setScreen('multiplayer'));
+          },
+          onBack: () => {
+            this.avatars.clearAll();
+            void this.mpClient.leaveRoom().then(() => this.setScreen('menu'));
+          },
         });
         break;
 
@@ -646,23 +912,45 @@ export class GameApp {
           unlockedDossiers: this.progression.unlockedDossiers,
           onToggleEvidence: (ev: EvidenceId) => {
             const cur = this.journal.evidenceStatus[ev];
-            this.journal.evidenceStatus[ev] =
-              cur === 'unknown' ? 'confirmed' : cur === 'confirmed' ? 'ruled_out' : 'unknown';
+            const nextSt = cur === 'unknown' ? 'confirmed' : cur === 'confirmed' ? 'ruled_out' : 'unknown';
+            this.journal.evidenceStatus[ev] = nextSt;
+            if (this.multiplayerMode && inActiveRun) {
+              this.mpClient.sendJournalUpdate({ evidence: { id: ev, status: nextSt } });
+            }
             this.setScreen('journal');
           },
           onToggleClue: (cl: BehaviorClueId) => {
-            this.journal.observedClues[cl] = !this.journal.observedClues[cl];
+            const nextVal = !this.journal.observedClues[cl];
+            this.journal.observedClues[cl] = nextVal;
+            if (this.multiplayerMode && inActiveRun) {
+              this.mpClient.sendJournalUpdate({ clue: { id: cl, value: nextVal } });
+            }
             this.setScreen('journal');
           },
           onSelectGuess: (id: GhostSpeciesId | null) => {
             this.journal.selectedGuess = id;
+            if (this.multiplayerMode && inActiveRun) {
+              this.mpClient.sendJournalUpdate({ guess: id });
+            }
             this.setScreen('journal');
           },
           onClose: () => {
             this.setScreen(this.journalReturnScreen);
             if (inActiveRun && !shouldShowMobileControls(this.settings)) this.tryLockPointer();
           },
-          onSubmitExtract: () => this.finishInvestigation(true),
+          onSubmitExtract: () => {
+            if (this.multiplayerMode) {
+              void this.mpClient.requestExtract().then((res) => {
+                if (!res.ok && res.error) {
+                  this.subtitleText = res.error;
+                  this.subtitleTimer = 3.2;
+                  this.setScreen('playing');
+                }
+              });
+              return;
+            }
+            this.finishInvestigation(true);
+          },
         });
         break;
       }
@@ -679,6 +967,17 @@ export class GameApp {
           onJournal: () => this.setScreen('journal'),
           onSettings: () => this.setScreen('settings'),
           onQuitToMenu: () => {
+            if (this.multiplayerMode) {
+              this.multiplayerMode = false;
+              this.mpSpectating = false;
+              this.mpSpectateTargetId = null;
+              this.netGhostMesh.visible = false;
+              this.hallucinationMesh.visible = false;
+              this.avatars.clearAll();
+              this.clearNetDroppedTools();
+              this.clearMpOverlays();
+              void this.mpClient.leaveRoom();
+            }
             this.ghost?.setMenuSilhouetteMode(true, { x: -5.4, y: DECK_Y, z: 5.75 }, false);
             this.setScreen('menu');
           },
@@ -686,7 +985,26 @@ export class GameApp {
         break;
 
       case 'results':
-        if (this.lastResult) {
+        if (this.multiplayerMode && this.mpLastResult) {
+          this.overlayEl = renderMultiplayerResultsPanel({
+            lang,
+            result: this.mpLastResult,
+            localPlayerId: this.mpClient.playerId,
+            isHost: this.mpClient.lobbyState?.hostPlayerId === this.mpClient.playerId,
+            onReturnLobby: () => {
+              void this.mpClient.returnToLobby();
+            },
+            onMenu: () => {
+              this.multiplayerMode = false;
+              this.mpLastResult = null;
+              this.avatars.clearAll();
+              this.clearMpOverlays();
+              void this.mpClient.leaveRoom();
+              this.ghost?.setMenuSilhouetteMode(true, { x: -5.4, y: DECK_Y, z: 5.75 }, false);
+              this.setScreen('menu');
+            },
+          });
+        } else if (this.lastResult) {
           this.overlayEl = renderResultsPanel({
             lang,
             result: this.lastResult,
@@ -825,15 +1143,21 @@ export class GameApp {
           this.equipment.selectSlot(2);
           this.audio.playSwitchClick();
         } else if (e.code === 'KeyG') {
-          const dropped = this.equipment.dropActiveTool(
-            this.player.pos,
-            this.player.getForwardVector(),
-            this.physics,
-          );
-          if (dropped) {
-            this.collectInteractables();
-            this.audio.playSwitchClick();
+          if (this.multiplayerMode) {
+            this.handleMultiplayerDropTool();
+          } else {
+            const dropped = this.equipment.dropActiveTool(
+              this.player.pos,
+              this.player.getForwardVector(),
+              this.physics,
+            );
+            if (dropped) {
+              this.collectInteractables();
+              this.audio.playSwitchClick();
+            }
           }
+        } else if (e.code === 'KeyQ' && this.multiplayerMode && this.mpSpectating) {
+          this.cycleSpectateTarget();
         } else if (e.code === 'KeyE') {
           this.performInteract();
         } else if (e.code === 'KeyJ') {
@@ -858,23 +1182,30 @@ export class GameApp {
   }
 
   private handleUseTool(): void {
+    if (this.multiplayerMode && this.mpSpectating) return;
     const res = this.equipment.useActiveTool();
     if (res === 'radio_toggled') {
       this.audio.playSwitchClick();
-      if (this.equipment.radioOn && this.ghost && this.evidence) {
+      if (this.equipment.radioOn) {
         this.showSubtitleKey('call_prompt_5', 2.2);
-        this.ghost.notifyPlayerRadioCall(this.player.pos);
-        const dist = Math.hypot(
-          this.ghost.pos.x - this.player.pos.x,
-          this.ghost.pos.z - this.player.pos.z,
-        );
-        const inGhostRoom = this.player.currentRoom === this.ghost.homeRoom;
-        const curLight = this.map.roomLights.get(this.player.currentRoom);
-        const roomLightOff = !(curLight && curLight.isOn && this.powerOn);
-        if (this.evidence.tryTriggerRadioResponse(this.clockSec, dist, inGhostRoom, roomLightOff)) {
-          this.audio.playRadioResponseBurst(this.ghost.pos);
-          this.markObjectiveComplete('confirm_radio_response');
-          this.showSubtitleKey('call_prompt_4', 2.8);
+        if (this.multiplayerMode) {
+          this.mpClient.sendRadioCall();
+          return;
+        }
+        if (this.ghost && this.evidence) {
+          this.ghost.notifyPlayerRadioCall(this.player.pos);
+          const dist = Math.hypot(
+            this.ghost.pos.x - this.player.pos.x,
+            this.ghost.pos.z - this.player.pos.z,
+          );
+          const inGhostRoom = this.player.currentRoom === this.ghost.homeRoom;
+          const curLight = this.map.roomLights.get(this.player.currentRoom);
+          const roomLightOff = !(curLight && curLight.isOn && this.powerOn);
+          if (this.evidence.tryTriggerRadioResponse(this.clockSec, dist, inGhostRoom, roomLightOff)) {
+            this.audio.playRadioResponseBurst(this.ghost.pos);
+            this.markObjectiveComplete('confirm_radio_response');
+            this.showSubtitleKey('call_prompt_4', 2.8);
+          }
         }
       }
     }
@@ -891,7 +1222,7 @@ export class GameApp {
   }
 
   private updateInteractionRaycast(): void {
-    if (this.screen !== 'playing' || this.player.hidingSpot) {
+    if (this.screen !== 'playing' || this.player.hidingSpot || (this.multiplayerMode && this.mpSpectating)) {
       this.currentPrompt = null;
       return;
     }
@@ -914,7 +1245,10 @@ export class GameApp {
     if (meta.kind === 'door') {
       const d = this.map.doors.get(meta.id);
       if (!d) return;
-      const huntLocked = d.def.isExterior && this.ghost?.state === 'hunting';
+      const isHunt = this.multiplayerMode
+        ? this.mpSnapshot?.ghost.state === 'hunting'
+        : this.ghost?.state === 'hunting';
+      const huntLocked = d.def.isExterior && isHunt;
       this.currentPrompt = {
         id: meta.id,
         kind: 'door',
@@ -988,6 +1322,7 @@ export class GameApp {
   }
 
   private performInteract(): void {
+    if (this.multiplayerMode && this.mpSpectating) return;
     if (this.player.hidingSpot) {
       const piv = this.map.hidingDoorPivots.get(this.player.hidingSpot.id);
       if (piv) piv.rotation.y = 0;
@@ -998,13 +1333,22 @@ export class GameApp {
 
     const p = this.currentPrompt;
     if (!p) return;
+    this.mpInteractPulseTimer = 0.5;
 
     if (p.kind === 'door') {
       const d = this.map.doors.get(p.id);
       if (!d) return;
-      if (d.def.isExterior && this.ghost?.state === 'hunting') {
+      const isHunt = this.multiplayerMode
+        ? this.mpSnapshot?.ghost.state === 'hunting'
+        : this.ghost?.state === 'hunting';
+      if (d.def.isExterior && isHunt) {
         this.audio.playSwitchClick(d.def.hingePos);
         this.showSubtitleKey('hunt_warning', 2.2);
+        return;
+      }
+      if (this.multiplayerMode) {
+        this.mpClient.sendInteract({ kind: 'door', id: p.id });
+        if (d.hasTrace) this.showSubtitleKey('call_prompt_2', 2.4);
         return;
       }
       d.isOpen = !d.isOpen;
@@ -1014,12 +1358,23 @@ export class GameApp {
     } else if (p.kind === 'light_switch') {
       const rt = this.map.roomLights.get(p.id as Parameters<typeof this.map.roomLights.get>[0]);
       if (!rt) return;
+      if (this.multiplayerMode) {
+        this.mpClient.sendInteract({ kind: 'light_switch', id: p.id });
+        this.audio.playSwitchClick(rt.switchMesh.position);
+        return;
+      }
       rt.isOn = !rt.isOn;
       this.map.setFusePower(this.powerOn);
       this.audio.playSwitchClick(rt.switchMesh.position);
       this.ghost?.notifyLightToggled(rt.roomId);
     } else if (p.kind === 'fusebox') {
       if (!this.powerOn) {
+        if (this.multiplayerMode) {
+          this.mpClient.sendInteract({ kind: 'fusebox', id: 'fusebox_main' });
+          this.audio.playSwitchClick(this.map.fuseboxMesh.position);
+          this.showSubtitleKey('fuse_restored', 2.5);
+          return;
+        }
         this.powerOn = true;
         this.map.setFusePower(true);
         this.audio.playSwitchClick(this.map.fuseboxMesh.position);
@@ -1034,6 +1389,11 @@ export class GameApp {
         this.audio.playDoorCreak(spot.pos, false);
       }
     } else if (p.kind === 'dropped_tool' && p.equipmentId) {
+      if (this.multiplayerMode) {
+        this.mpClient.sendInteract({ kind: 'pickup_tool', id: p.id });
+        this.audio.playSwitchClick();
+        return;
+      }
       this.equipment.pickupTool(p.equipmentId, this.physics);
       this.collectInteractables();
       this.audio.playSwitchClick();
@@ -1042,6 +1402,10 @@ export class GameApp {
     } else if (p.kind === 'family_photo') {
       this.showSubtitleKey('call_prompt_2', 2.6);
     } else if (p.kind === 'prop') {
+      if (this.multiplayerMode) {
+        this.mpClient.sendInteract({ kind: 'prop', id: p.id });
+        return;
+      }
       const item = this.map.movableProps.find((m) => m.id === p.id);
       if (item) {
         item.mesh.rotation.y += 0.65;
@@ -1069,6 +1433,15 @@ export class GameApp {
 
     if (isMenuBackdrop) {
       this.equipment.setHidden(true);
+      if (this.screen === 'multiplayer' && this.mpClient.lobbyState) {
+        // Frame the 3D Investigation Van staging clearing with physical investigator avatars!
+        const cx = 1.65 + Math.sin(this.clockSec * 0.25) * 0.35;
+        this.camera.position.set(cx, 1.72, 21.85);
+        this.camera.lookAt(-0.15, 1.25, 26.2);
+        this.avatars.update(dt);
+        this.map.update(this.clockSec, dt, true, false, { x: 0, y: 1.4, z: 26.0 });
+        return;
+      }
       const cx = 4.8 + Math.sin(this.clockSec * 0.14) * 1.6;
       const cz = 20.4 + Math.cos(this.clockSec * 0.1) * 0.7;
       this.camera.position.set(cx, 2.38 + Math.sin(this.clockSec * 0.18) * 0.12, cz);
@@ -1110,6 +1483,8 @@ export class GameApp {
         playerPos: this.camera.position,
         isMenu: true,
       });
+    } else if (this.screen === 'playing' && this.multiplayerMode) {
+      this.stepMultiplayerSimulation(dt);
     } else if (this.screen === 'playing' && this.ghost && this.evidence) {
       this.missionElapsedSec += dt;
       if (this.prepRemainingSec > 0) {
@@ -1254,6 +1629,10 @@ export class GameApp {
    */
   private updateFrameVisuals(renderDt: number): void {
     this.foliage.update(this.clockSec, renderDt, 1.0);
+    if (this.multiplayerMode && this.screen === 'playing') {
+      this.updateMultiplayerFrameVisuals(renderDt);
+      return;
+    }
     if (this.closeupActive || this.screen !== 'playing' || !this.ghost || !this.evidence) {
       return;
     }
@@ -1420,12 +1799,33 @@ export class GameApp {
         powerOn: this.powerOn,
         prepRemainingSec: this.prepRemainingSec,
         missionElapsedSec: this.missionElapsedSec,
-        ghostSpecies: this.ghost?.profile.id,
-        ghostPersonality: this.ghost?.personality.id,
-        ghostHomeRoom: this.ghost?.homeRoom,
-        ghostState: this.ghost?.state,
-        ghostPos: this.ghost ? { ...this.ghost.pos } : null,
-        reliableEvidences: this.evidence?.plan.reliableEvidences ?? [],
+        ghostSpecies: this.multiplayerMode ? null : this.ghost?.profile.id,
+        ghostPersonality: this.multiplayerMode ? null : this.ghost?.personality.id,
+        ghostHomeRoom: this.multiplayerMode ? null : this.ghost?.homeRoom,
+        ghostState: this.multiplayerMode ? (this.mpSnapshot?.ghost.state ?? 'dormant') : this.ghost?.state,
+        ghostPos: this.multiplayerMode
+          ? this.mpSnapshot
+            ? { ...this.mpSnapshot.ghost.pos }
+            : null
+          : this.ghost
+            ? { ...this.ghost.pos }
+            : null,
+        reliableEvidences: this.multiplayerMode ? [] : (this.evidence?.plan.reliableEvidences ?? []),
+        multiplayerMode: this.multiplayerMode,
+        mpStatus: this.mpClient?.status ?? 'disconnected',
+        mpRoomCode: this.mpClient?.currentRoomCode ?? null,
+        mpPlayerId: this.mpClient?.playerId ?? null,
+        mpAlive: this.player.isAlive,
+        mpSpectating: this.mpSpectating,
+        mpSpectateTargetId: this.mpSpectateTargetId,
+        mpPlayersCount: this.mpSnapshot?.players.length ?? this.mpClient?.lobbyState?.players.length ?? 0,
+        mpSnapshotsReceived: this.mpSnapshotsReceived,
+        mpHallucinationsReceived: this.mpHallucinationsReceived.map((h) => ({ id: h.id, kind: h.kind })),
+        mpRttMs: this.mpClient?.rttMs ?? 0,
+        journal: {
+          evidenceStatus: { ...this.journal.evidenceStatus },
+          selectedGuess: this.journal.selectedGuess,
+        },
         settings: { ...this.settings },
         batchStats: { ...this.map.batchStats },
         perf: { ...this.perf },
@@ -1596,11 +1996,616 @@ export class GameApp {
         }
         return btoa(binary);
       },
+      qaMpOpen: (serverUrl?: string) => {
+        if (serverUrl) this.mpClient.connect(serverUrl);
+        this.setScreen('multiplayer');
+      },
+      qaMpCreateRoom: async (opts: {
+        displayName: string;
+        avatarId: AvatarId;
+        isPublic?: boolean;
+        difficultyId?: DifficultyId;
+        platform?: 'desktop' | 'mobile';
+      }) => {
+        const res = await this.mpClient.createRoom({
+          displayName: opts.displayName,
+          avatarId: opts.avatarId,
+          isPublic: opts.isPublic ?? true,
+          difficultyId: opts.difficultyId ?? 'amateur',
+          platform: opts.platform ?? (shouldShowMobileControls(this.settings) ? 'mobile' : 'desktop'),
+        });
+        if (this.screen === 'multiplayer') this.setScreen('multiplayer');
+        return res;
+      },
+      qaMpJoinRoom: async (opts: {
+        roomCode: string;
+        displayName: string;
+        avatarId: AvatarId;
+        platform?: 'desktop' | 'mobile';
+      }) => {
+        const res = await this.mpClient.joinRoom({
+          roomCode: opts.roomCode,
+          displayName: opts.displayName,
+          avatarId: opts.avatarId,
+          platform: opts.platform ?? (shouldShowMobileControls(this.settings) ? 'mobile' : 'desktop'),
+        });
+        if (res.ok && res.data?.reconnected && res.data.snapshot) {
+          this.startMultiplayerMission(this.contract, res.data.snapshot);
+        } else if (this.screen === 'multiplayer') {
+          this.setScreen('multiplayer');
+        }
+        return res;
+      },
+      qaMpReady: (ready = true) => this.mpClient.updatePlayerChoice({ ready }),
+      qaMpStart: () => this.mpClient.startMission(),
+      qaMpInteract: (kind: string, id: string, pos?: { x: number; y: number; z: number }) => {
+        this.mpClient.sendInteract({ kind, id, pos });
+      },
+      qaMpToggleEvidence: (id: EvidenceId, status: 'unknown' | 'confirmed' | 'ruled_out') => {
+        this.journal.evidenceStatus[id] = status;
+        this.mpClient.sendJournalUpdate({ evidence: { id, status } });
+      },
+      qaMpSetGuess: (guess: GhostSpeciesId | null) => {
+        this.journal.selectedGuess = guess;
+        this.mpClient.sendJournalUpdate({ guess });
+      },
+      qaMpOpenJournal: () => this.setScreen('journal'),
+      qaMpCloseJournal: () => this.setScreen('playing'),
+      qaMpExtract: () => this.mpClient.requestExtract(),
+      qaMpServerQa: (cmd: string, arg?: Record<string, unknown>) => this.mpClient.sendQaCommand(cmd, arg),
+      qaMpDisconnect: () => this.mpClient.disconnect(),
+      qaMpReconnect: () => this.mpClient.connect(this.mpClient.serverUrl),
+      qaMpLeave: () => this.mpClient.leaveRoom(),
     };
+  }
+
+  // ===== Phase 2.0 Multiplayer Runtime Methods =====
+
+  private buildNeutralShadowMesh(): THREE.Group {
+    const g = new THREE.Group();
+    const coreMat = new THREE.MeshBasicMaterial({
+      color: 0x050706,
+      transparent: true,
+      opacity: 0.9,
+      depthWrite: false,
+    });
+    const veilMat = new THREE.MeshBasicMaterial({
+      color: 0x161c19,
+      transparent: true,
+      opacity: 0.42,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.34, 1.55, 9), coreMat);
+    torso.position.y = 1.05;
+    const shoulders = new THREE.Mesh(new THREE.SphereGeometry(0.26, 8, 6), coreMat);
+    shoulders.scale.set(1.25, 0.55, 0.72);
+    shoulders.position.y = 1.7;
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.145, 9, 8), coreMat);
+    head.scale.set(0.88, 1.15, 0.9);
+    head.position.y = 1.98;
+    const veil = new THREE.Mesh(new THREE.ConeGeometry(0.46, 2.08, 10, 1, true), veilMat);
+    veil.position.y = 1.06;
+    g.add(torso, shoulders, head, veil);
+    return g;
+  }
+
+  private startMultiplayerMission(contract: ContractDef, snapshot: WorldSnapshot): void {
+    this.audio.unlock();
+    this.audio.stopMenuMusic();
+
+    this.multiplayerMode = true;
+    this.contract = contract;
+    this.mpSnapshot = snapshot;
+    this.mpLastResult = null;
+    this.mpSnapshotsReceived = 0;
+    this.mpHallucinationsReceived = [];
+    this.mpLastGhostFootstepSeq = 0;
+    this.mpSpectating = false;
+    this.mpSpectateTargetId = null;
+    this.hallucinationVisibleTimer = 0;
+    this.hallucinationMesh.visible = false;
+
+    // Hide single-player ghost during authoritative multiplayer
+    if (this.ghost) this.ghost.mesh.visible = false;
+
+    this.powerOn = snapshot.powerOn;
+    this.map.setFusePower(snapshot.powerOn);
+    this.map.setFamilyPhotoAltered(snapshot.familyPhotoAltered);
+    this.activeHidingIds = new Set(snapshot.activeHidingIds);
+    this.prepRemainingSec = snapshot.prepRemainingSec;
+    this.missionElapsedSec = snapshot.missionElapsedSec;
+    this.journal = emptyJournal();
+    this.equipment.reset();
+
+    const me = snapshot.players.find((p) => p.playerId === this.mpClient.playerId);
+    this.player.reset(me ? me.pos : PLAYER_SPAWN_POS);
+    if (me) {
+      this.equipment.setOwnedSlots(me.ownedSlots);
+      this.player.isAlive = me.alive;
+      if (!me.alive) this.enterSpectatorMode();
+    }
+
+    this.applyMultiplayerSnapshot(snapshot);
+    this.collectInteractables();
+    this.setScreen('playing');
+    if (!shouldShowMobileControls(this.settings)) {
+      this.tryLockPointer();
+    }
+  }
+
+  private applyMultiplayerSnapshot(snapshot: WorldSnapshot): void {
+    this.mpSnapshot = snapshot;
+    this.mpSnapshotsReceived++;
+    this.prepRemainingSec = snapshot.prepRemainingSec;
+    this.missionElapsedSec = snapshot.missionElapsedSec;
+    this.activeHidingIds = new Set(snapshot.activeHidingIds);
+
+    if (this.powerOn !== snapshot.powerOn) {
+      this.powerOn = snapshot.powerOn;
+      this.map.setFusePower(snapshot.powerOn);
+    }
+    this.map.setFamilyPhotoAltered(snapshot.familyPhotoAltered);
+
+    for (const d of snapshot.doors) {
+      const rt = this.map.doors.get(d.id);
+      if (!rt) continue;
+      rt.isOpen = d.isOpen;
+      rt.targetAngle = d.isOpen ? rt.def.openAngle : rt.def.closedAngle;
+      if (rt.hasTrace !== d.hasTrace) {
+        this.map.setDoorTrace(d.id, d.hasTrace);
+      }
+    }
+
+    let lightsChanged = false;
+    for (const [roomId, isOn] of Object.entries(snapshot.roomLightsOn)) {
+      const rt = this.map.roomLights.get(roomId as Parameters<typeof this.map.roomLights.get>[0]);
+      if (rt && rt.isOn !== isOn) {
+        rt.isOn = isOn;
+        lightsChanged = true;
+      }
+    }
+    if (lightsChanged) this.map.setFusePower(this.powerOn);
+
+    for (const pr of snapshot.props) {
+      const localProp = this.map.movableProps.find((m) => m.id === pr.id);
+      if (localProp) {
+        localProp.mesh.position.set(pr.pos.x, pr.pos.y, pr.pos.z);
+        localProp.mesh.rotation.y = pr.rotY;
+      }
+    }
+
+    this.syncNetDroppedTools(snapshot.droppedTools);
+
+    // Sync shared journal evidence & behavioral clues while keeping local selectedGuess independent!
+    this.journal.evidenceStatus = { ...snapshot.journal.evidenceStatus };
+    this.journal.observedClues = { ...snapshot.journal.observedClues };
+
+    // Sync authoritative local player vitals & owned tool slots
+    const me = snapshot.players.find((p) => p.playerId === this.mpClient.playerId);
+    if (me) {
+      this.player.sanity = me.sanity;
+      this.player.fear = me.fear;
+      if (me.ownedSlots.join(',') !== this.equipment.ownedSlots.join(',')) {
+        this.equipment.setOwnedSlots(me.ownedSlots);
+      }
+      if (!me.alive && !this.mpSpectating) {
+        this.enterSpectatorMode();
+      }
+    }
+
+    // Update ghost interpolation target & spatial footstep pulses
+    this.netGhostTargetPos.set(snapshot.ghost.pos.x, snapshot.ghost.pos.y, snapshot.ghost.pos.z);
+    this.netGhostTargetYaw = snapshot.ghost.yaw;
+    this.netGhostMesh.visible = snapshot.ghost.visibleAlpha > 0.05;
+    const fp = snapshot.ghost.footstepPulse;
+    if (fp && fp.seq > this.mpLastGhostFootstepSeq) {
+      this.mpLastGhostFootstepSeq = fp.seq;
+      this.audio.playFootstep(fp.surface, fp.volume, fp.pos);
+      if (snapshot.ghost.state === 'hunting') {
+        this.audio.playHuntDrone(fp.pos, Math.random() < 0.35);
+      }
+    }
+
+    // Sync 3D teammate avatars
+    this.avatars.syncRemoteSnapshots(snapshot.players, this.mpClient.playerId, this.mpSpectateTargetId);
+    this.updateMpOverlays(snapshot);
+  }
+
+  private handleMultiplayerWorldEvent(ev: SharedWorldEvent): void {
+    if (!this.multiplayerMode) return;
+    if (ev.kind === 'lightning') {
+      this.triggerLightningFlash();
+      window.setTimeout(() => this.audio.playThunder(), 900 + Math.random() * 1200);
+    } else if (ev.kind === 'door_interact' && ev.pos) {
+      this.audio.playDoorCreak(ev.pos, Boolean(ev.slam));
+    } else if (ev.kind === 'door_knock' && ev.pos) {
+      this.audio.playParanormalKnock(ev.pos, 3);
+    } else if (ev.kind === 'prop_knock' && ev.pos) {
+      this.audio.playParanormalKnock(ev.pos, 2);
+    } else if (ev.kind === 'whisper' && ev.pos) {
+      this.audio.playWhisperEvent(ev.pos);
+    } else if (ev.kind === 'voice_callout' && ev.pos) {
+      this.audio.playWhisperEvent(ev.pos);
+      if (ev.subtitleKey) this.showSubtitleKey(ev.subtitleKey as StringKey, ev.durationSec ?? 3.4);
+    } else if (ev.kind === 'phantom_steps' && ev.pos) {
+      for (let i = 0; i < 4; i++) {
+        const sp = { x: ev.pos.x + i * 0.45, y: ev.pos.y, z: ev.pos.z };
+        window.setTimeout(() => this.audio.playFootstep('wood', 0.95, sp), i * 420);
+      }
+    } else if (ev.kind === 'apparition_glimpse') {
+      this.audio.playTensionSting();
+    } else if (ev.kind === 'dead_silence') {
+      this.audio.triggerDeadSilence(ev.durationSec ?? 10.5);
+    } else if (ev.kind === 'fuse_trip' && ev.pos) {
+      this.audio.playSwitchClick(ev.pos);
+      this.showSubtitleKey('fuse_tripped', 3.4);
+    } else if (ev.kind === 'radio_response' && ev.pos) {
+      this.audio.playRadioResponseBurst(ev.pos);
+      this.showSubtitleKey('call_prompt_4', 2.8);
+    } else if (ev.kind === 'hunt_start') {
+      this.audio.playTensionSting();
+      this.showSubtitleKey('hunt_warning', 4.5);
+    }
+  }
+
+  private handlePersonalHallucination(ev: PersonalHallucinationEvent): void {
+    if (!this.multiplayerMode || this.mpSpectating) return;
+    this.mpHallucinationsReceived.push(ev);
+    if (ev.kind === 'personal_whisper') {
+      this.audio.playWhisperEvent(ev.pos);
+      if (ev.subtitleKey) this.showSubtitleKey(ev.subtitleKey as StringKey, ev.durationSec);
+    } else if (ev.kind === 'phantom_footsteps') {
+      for (let i = 0; i < 4; i++) {
+        const sp = { x: ev.pos.x + i * 0.4, y: ev.pos.y, z: ev.pos.z };
+        window.setTimeout(() => this.audio.playFootstep('wood', 0.9, sp), i * 380);
+      }
+    } else if (ev.kind === 'shadow_manifestation' || ev.kind === 'false_silhouette') {
+      this.hallucinationMesh.position.set(ev.pos.x, ev.pos.y, ev.pos.z);
+      this.hallucinationMesh.lookAt(this.player.pos.x, ev.pos.y, this.player.pos.z);
+      this.hallucinationMesh.visible = true;
+      this.hallucinationVisibleTimer = ev.durationSec;
+      this.audio.playTensionSting();
+    }
+  }
+
+  private handleMultiplayerPlayerDied(payload: { playerId: string; displayName: string; pos: { x: number; y: number; z: number } }): void {
+    this.audio.playTensionSting();
+    if (payload.playerId === this.mpClient.playerId) {
+      this.player.isAlive = false;
+      this.enterSpectatorMode();
+    } else {
+      this.subtitleText = `${payload.displayName} was lost...`;
+      this.subtitleTimer = 4.0;
+    }
+  }
+
+  private enterSpectatorMode(): void {
+    this.mpSpectating = true;
+    this.player.isAlive = false;
+    this.player.hidingSpot = null;
+    this.equipment.setHidden(true);
+    this.audio.setSpiritRadioStatic(false);
+    this.cycleSpectateTarget();
+  }
+
+  private cycleSpectateTarget(): void {
+    const alive = (this.mpSnapshot?.players ?? []).filter(
+      (p) => p.alive && p.connected && p.playerId !== this.mpClient.playerId,
+    );
+    if (alive.length === 0) {
+      this.mpSpectateTargetId = null;
+      return;
+    }
+    const idx = alive.findIndex((p) => p.playerId === this.mpSpectateTargetId);
+    this.mpSpectateTargetId = alive[(idx + 1) % alive.length].playerId;
+    if (this.mpSnapshot) {
+      this.avatars.syncRemoteSnapshots(this.mpSnapshot.players, this.mpClient.playerId, this.mpSpectateTargetId);
+      this.updateMpOverlays(this.mpSnapshot);
+    }
+  }
+
+  private finishMultiplayerMission(result: MultiplayerMissionResult): void {
+    if (document.pointerLockElement) document.exitPointerLock();
+    this.audio.setSpiritRadioStatic(false);
+    this.player.clearKeys();
+    this.mobileControls.resetTransient();
+    this.clearMpOverlays();
+    this.mpLastResult = result;
+
+    const myOutcome = result.playerOutcomes.find((o) => o.playerId === this.mpClient.playerId);
+    if (myOutcome) {
+      this.progression = recordCaseResult(this.progression, {
+        caseNumber: result.contract.caseNumber,
+        ghostId: result.actualGhost.id,
+        difficultyId: result.contract.difficultyId,
+        correct: myOutcome.correctGhost,
+        survived: myOutcome.survived,
+        rewardRM: myOutcome.rewardRM,
+        rewardXP: myOutcome.rewardXP,
+      });
+    }
+    this.setScreen('results');
+  }
+
+  private handleMultiplayerDropTool(): void {
+    if (this.mpSpectating || !this.equipment.activeSlot) return;
+    const eqId = this.equipment.activeSlot;
+    const fwd = this.player.getForwardVector();
+    const dropPos = {
+      x: this.player.pos.x + fwd.x * 0.65,
+      y: this.player.pos.y + 0.08,
+      z: this.player.pos.z + fwd.z * 0.65,
+    };
+    this.mpClient.sendInteract({ kind: 'drop_tool', id: eqId, pos: dropPos, rotY: this.player.yaw });
+    this.audio.playSwitchClick();
+  }
+
+  private syncNetDroppedTools(tools: WorldSnapshot['droppedTools']): void {
+    const keep = new Set(tools.map((t) => t.id));
+    let changed = false;
+    for (const [id, mesh] of this.netDroppedMeshes.entries()) {
+      if (!keep.has(id)) {
+        this.netDroppedGroup.remove(mesh);
+        this.netDroppedMeshes.delete(id);
+        changed = true;
+      }
+    }
+    for (const t of tools) {
+      let mesh = this.netDroppedMeshes.get(t.id);
+      if (!mesh) {
+        mesh = new THREE.Group();
+        const col = t.equipmentId === 'emf_reader' ? 0x3b4d3f : t.equipmentId === 'thermometer' ? 0x394b54 : 0x4f3f30;
+        const box = new THREE.Mesh(
+          new THREE.BoxGeometry(0.11, 0.045, 0.17),
+          new THREE.MeshStandardMaterial({ color: col, roughness: 0.55, metalness: 0.25 }),
+        );
+        box.userData.interact = { kind: 'dropped_tool', id: t.id };
+        mesh.add(box);
+        mesh.userData.interact = { kind: 'dropped_tool', id: t.id };
+        this.netDroppedGroup.add(mesh);
+        this.netDroppedMeshes.set(t.id, mesh);
+        changed = true;
+      }
+      mesh.position.set(t.pos.x, t.pos.y, t.pos.z);
+      mesh.rotation.y = t.rotY;
+    }
+    if (changed) this.collectInteractables();
+  }
+
+  private clearNetDroppedTools(): void {
+    for (const mesh of this.netDroppedMeshes.values()) {
+      this.netDroppedGroup.remove(mesh);
+    }
+    this.netDroppedMeshes.clear();
+  }
+
+  private stepMultiplayerSimulation(dt: number): void {
+    const snap = this.mpSnapshot;
+    const isHunting = snap?.ghost.state === 'hunting';
+
+    for (const d of this.map.doors.values()) {
+      this.physics.updateDoorTransform(d.def.id, d.currentAngle);
+    }
+
+    if (this.mpInteractPulseTimer > 0) {
+      this.mpInteractPulseTimer = Math.max(0, this.mpInteractPulseTimer - dt);
+    }
+
+    if (this.hallucinationVisibleTimer > 0) {
+      this.hallucinationVisibleTimer -= dt;
+      if (this.hallucinationVisibleTimer <= 0) {
+        this.hallucinationMesh.visible = false;
+      }
+    }
+
+    const roomDef = ROOM_BY_ID[this.player.currentRoom];
+    const targetTempC = snap?.roomTempsC[this.player.currentRoom] ?? roomDef.baseTempC;
+    const settle = this.equipment.activeSlot === 'thermometer' ? 0.52 : 0.22;
+    this.lastTempC += (targetTempC - this.lastTempC) * (1 - Math.exp(-settle * dt));
+
+    if (!this.mpSpectating) {
+      const roomLight = this.map.roomLights.get(this.player.currentRoom);
+      const roomLightOff = !(roomLight && roomLight.isOn && this.powerOn);
+      const inDarkRoom = roomLightOff && !this.equipment.flashlightOn;
+
+      this.player.update(dt, this.camera, this.physics, this.audio, {
+        controlsLocked: true,
+        inDarkRoom,
+        sanityDrainMult: DIFFICULTIES[this.contract.difficultyId].sanityDrainMult,
+        isHunting,
+        ambientTempC: this.lastTempC,
+      });
+      this.physics.step(dt);
+
+      const anim: PlayerAnimState = !this.player.isAlive
+        ? 'dead'
+        : this.mpInteractPulseTimer > 0
+          ? 'interact'
+          : this.player.isCrouching
+            ? 'crouch'
+            : this.player.isSprinting && this.player.noiseLevel > 0.2
+              ? 'run'
+              : this.player.noiseLevel > 0.12
+                ? 'walk'
+                : 'idle';
+
+      this.mpClient.sendMotionThrottled({
+        pos: this.player.pos,
+        yaw: this.player.yaw,
+        pitch: this.player.pitch,
+        anim,
+        isCrouching: this.player.isCrouching,
+        isSprinting: this.player.isSprinting,
+        flashlightOn: this.equipment.flashlightOn,
+        activeSlot: this.equipment.activeSlot,
+        radioOn: this.equipment.radioOn,
+        noiseLevel: this.player.noiseLevel,
+        hidingSpotId: this.player.hidingSpot?.id ?? null,
+      });
+
+      // Compute EMF from authoritative server spike + local Rapier LOS wall occlusion
+      let emfLevel = 1;
+      if (snap) {
+        const gDist = Math.hypot(
+          snap.ghost.pos.x - this.player.pos.x,
+          snap.ghost.pos.z - this.player.pos.z,
+        );
+        if (isHunting && gDist < 9.0) {
+          emfLevel = gDist < 5.5 ? 4 : 3;
+        } else if (snap.emfSpike.active) {
+          const sd = Math.hypot(
+            this.player.pos.x - snap.emfSpike.pos.x,
+            this.player.pos.z - snap.emfSpike.pos.z,
+          );
+          if (sd < 3.8) {
+            const hasLos = this.physics.hasLineOfSight(this.player.getEyePosition(), snap.emfSpike.pos);
+            const wallPenalty = hasLos ? 0 : 2;
+            emfLevel =
+              sd < 1.9
+                ? Math.max(1, snap.emfSpike.level - wallPenalty)
+                : Math.max(1, snap.emfSpike.level - 2 - wallPenalty);
+          }
+        } else if (gDist < 2.2) {
+          emfLevel = 2;
+        }
+      }
+      this.lastEmfLevel = emfLevel;
+      this.equipment.stepLogic(dt, { emfLevel, playEmfBeep: (lvl) => this.audio.playEmfBeep(lvl) }, false);
+      this.audio.setSpiritRadioStatic(
+        this.equipment.radioOn && this.equipment.activeSlot === 'spirit_radio',
+        this.equipment.radioSweepRatio,
+      );
+    } else {
+      // Restricted Spectator camera smoothly follows surviving teammate
+      const target = snap?.players.find((p) => p.playerId === this.mpSpectateTargetId && p.alive);
+      if (target) {
+        const eyeY = target.pos.y + (target.isCrouching ? 1.12 : 1.66);
+        this.camera.position.lerp(new THREE.Vector3(target.pos.x, eyeY, target.pos.z), 1 - Math.exp(-10 * dt));
+        this.camera.rotation.order = 'YXZ';
+        this.camera.rotation.y = target.yaw;
+        this.camera.rotation.x = target.pitch;
+        this.camera.rotation.z = 0;
+        const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
+        this.audio.updateListener(
+          { x: this.camera.position.x, y: this.camera.position.y, z: this.camera.position.z },
+          { x: fwd.x, y: fwd.y, z: fwd.z },
+        );
+      }
+    }
+
+    // Interpolate authoritative neutral ghost mesh smoothly
+    this.netGhostMesh.position.lerp(this.netGhostTargetPos, 1 - Math.exp(-12 * dt));
+    this.netGhostMesh.position.y += Math.sin(this.clockSec * 2.1) * 0.002;
+    this.netGhostMesh.rotation.y = this.netGhostTargetYaw;
+
+    this.avatars.update(dt);
+    this.map.update(this.clockSec, dt, this.powerOn, isHunting, {
+      x: this.camera.position.x,
+      y: this.camera.position.y,
+      z: this.camera.position.z,
+    });
+    this.audio.updateDynamicLoops(dt, this.player.fear, roomDef.isInterior, isHunting);
+
+    const fearAlpha = this.settings.postProcessing
+      ? Math.max(0, (this.player.fear - 35) / 65) * 0.72
+      : 0;
+    this.fearOverlay.style.opacity = String(isHunting ? Math.max(0.5, fearAlpha) : fearAlpha);
+  }
+
+  private updateMultiplayerFrameVisuals(renderDt: number): void {
+    if (this.closeupActive || !this.mpSnapshot) return;
+    if (!this.mpSpectating) {
+      this.lastRayTimer += renderDt;
+      if (this.lastRayTimer >= 0.055) {
+        this.lastRayTimer = 0;
+        this.lastWallPullback = this.computeWallPullback();
+        this.updateInteractionRaycast();
+      }
+      this.equipment.updateVisuals(
+        renderDt,
+        this.clockSec,
+        this.physics,
+        {
+          emfLevel: this.lastEmfLevel,
+          tempC: this.lastTempC,
+          radioResponseActive: false,
+          isHunting: this.mpSnapshot.ghost.state === 'hunting',
+          isCrouching: this.player.isCrouching,
+          isSprinting: this.player.isSprinting,
+          isMoving: this.player.noiseLevel > 0.1,
+          wallPullback: this.lastWallPullback,
+        },
+        false,
+      );
+    }
+
+    this.vanMonitorTimer += renderDt;
+    if (this.vanMonitorTimer >= 0.5 && this.player.pos.z > 18.0) {
+      this.vanMonitorTimer = 0;
+      const isHunting = this.mpSnapshot.ghost.state === 'hunting';
+      const hint = isHunting ? 'INTERFERENCE SPIKE' : `TEAM ${this.mpSnapshot.players.filter((p) => p.alive).length}/${this.mpSnapshot.players.length}`;
+      this.map.updateVanMonitor({
+        caseNumber: this.contract.caseNumber,
+        sanity: this.player.sanity,
+        fear: this.player.fear,
+        prepRemainingSec: this.prepRemainingSec,
+        powerOn: this.powerOn,
+        ghostStateHint: hint,
+      });
+    }
+  }
+
+  private updateMpOverlays(snapshot: WorldSnapshot): void {
+    if (this.screen !== 'playing' || !this.multiplayerMode) {
+      this.clearMpOverlays();
+      return;
+    }
+
+    if (!this.mpHudStripEl) {
+      this.mpHudStripEl = document.createElement('div');
+      this.mpHudStripEl.className = 'mp-hud-strip';
+      this.uiLayer.appendChild(this.mpHudStripEl);
+    }
+    const teamLines = snapshot.players
+      .map((p) => `${p.alive ? '●' : '✕'} ${p.displayName}${p.inSafeZone ? ' [VAN]' : ''}`)
+      .join(' · ');
+    this.mpHudStripEl.textContent = `ROOM ${this.mpClient.currentRoomCode ?? '---'} · ${this.mpClient.rttMs}ms | ${teamLines}`;
+
+    if (this.mpSpectating) {
+      if (!this.spectatorBannerEl) {
+        this.spectatorBannerEl = document.createElement('div');
+        this.spectatorBannerEl.className = 'spectator-banner';
+        this.uiLayer.appendChild(this.spectatorBannerEl);
+      }
+      const target = snapshot.players.find((p) => p.playerId === this.mpSpectateTargetId);
+      this.spectatorBannerEl.innerHTML = `
+        <span>${this.settings.language === 'ms' ? 'TERKORBAN · MOD PEMERHATI' : 'INVESTIGATOR LOST · SPECTATOR MODE'}${target ? ` — ${target.displayName}` : ''}</span>
+        <button class="btn-ghost btn-xs" data-act="next-spec">[Q] ${this.settings.language === 'ms' ? 'TUKAR KAMERA' : 'NEXT TEAMMATE'}</button>
+      `;
+      this.spectatorBannerEl.querySelector('[data-act="next-spec"]')?.addEventListener('click', () => {
+        this.cycleSpectateTarget();
+      });
+    } else if (this.spectatorBannerEl) {
+      this.spectatorBannerEl.remove();
+      this.spectatorBannerEl = null;
+    }
+  }
+
+  private clearMpOverlays(): void {
+    if (this.spectatorBannerEl) {
+      this.spectatorBannerEl.remove();
+      this.spectatorBannerEl = null;
+    }
+    if (this.mpHudStripEl) {
+      this.mpHudStripEl.remove();
+      this.mpHudStripEl = null;
+    }
   }
 
   dispose(): void {
     cancelAnimationFrame(this.rafId);
+    this.mpClient?.disconnect();
     this.audio.dispose();
     this.textures?.dispose();
     this.renderer.dispose();

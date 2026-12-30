@@ -34,12 +34,24 @@ Status: **Completed & Ready for Review (Awaiting Approval for Phase 2)**
 - [x] Verified fixed-timestep independence (`15 / 30 / 45 / 60 FPS` → identical `2.000s` prep & elapsed timers, `moved_z: -0.458m` steady)
 - [x] Captured real gameplay WebM **with live game audio** (`penunggu_p12_desktop_av.webm`, `video/webm;codecs=vp8,opus`, `260 KB`, verified `V_VP8` + `A_OPUS` tracks)
 - [x] Documented step-by-step LAN Wi-Fi testing instructions for physical Android devices
-- [ ] User approval before Phase 2 expansion
+- [x] User approval & expanded `RUMAH TERBIAR` (`425.6 m²` house / `4,960 m²` compound, 18 zones, 12 doors, 13 wall-flush switches, 6 hiding spots, 51 waypoints, 48 furniture colliders, `Bangsal Kebun`, `Wakaf`, `Pondok Belakang`, `Perigi Lama`)
 
-## Planned (Phase 2+)
-- 1–4 player cooperative multiplayer (Socket.IO) & WebRTC proximity voice chat
+## Phase 2.0 — Cross-Platform Multiplayer (1–4 Players)
+Status: **Completed & Verified (Awaiting User Approval for Phase 2.1 Proximity Voice Chat)**
+
+- [x] **Pre-development stabilization:** Local Git baseline checkpoint (`v1.2-expanded-baseline` @ `67597aa`), removed unused Vite template files, added Vite/Rolldown vendor code splitting (`three-vendor`, `rapier-vendor`, `net-vendor`), preserved backward compatibility with saved settings & progression
+- [x] **Authoritative Node.js + Socket.IO server (`server/`):** 20 Hz simulation tick, 15 Hz snapshot broadcast, geometric wall/closed-door LOS (`serverPhysics.ts`), token-bucket rate limiting (`rateLimiter.ts`), duplicate-session eviction, 30s reconnect grace, room cleanup, host migration, `/health` & `/rooms` endpoints
+- [x] **Server-authoritative Ghost AI & secret isolation:** Random ghost identity (`Pontianak`, `Pocong`, `Hantu Raya` across both Amateur & Professional), 6 personalities, 10-state FSM on 51 waypoints, multi-player LOS/noise/hiding detection, progressive room cooling, EMF spikes, dark-room Spirit Radio — definitive ghost identity never sent to clients before `mission_results`
+- [x] **Cinematic Horror Multiplayer Lobby & 3D staging:** Create/Join Room, 6-char room code + Copy Code, player display name, Public/Private rooms, Public Rooms browser, max 4 players, Ready/Unready, host map/difficulty control, equipment loadout, Leave Room, host migration, live 3D investigators beside the investigation van
+- [x] **4 original skinned Malaysian investigator GLB avatars (`public/models/investigator_*.glb`):** Amir, Farah (with sculpted tudung), Daniel, and Maya (`55–59 KB` each, 20-bone rigs, 8 embedded clips: `Idle`, `Walk`, `Run`, `Crouch`, `HoldEquip`, `AimFlashlight`, `Interact`, `Death`), snapshot interpolation, head pitch, flashlight beam (shadow-free volumetric approximation on mobile/low/med), right-hand synced equipment
+- [x] **Cooperative investigation & shared/individual systems:** Synchronized doors, switches, fuse box, props, dropped/retrieved equipment, shared journal evidence, independent per-player ghost guess & mission results payout, individual network-scoped hallucinations (`io.to(target.socketId)`), player death & restricted spectator mode
+- [x] **Cross-platform E2E testing & review deliverables:** Completed 3 full multi-client sessions in headless Microsoft Edge (4-player desktop + mobile `?mobile=1` with mixed 60/45/30 FPS caps, 2-player 120ms latency + reconnect, host migration + tablet emulation, plus single-player regression) with `0` console/page errors, `7` screenshots, `VP8+Opus` gameplay recording, and `PENUNGGU_PHASE2_REVIEW.zip`
+- [ ] User approval before Phase 2.1 (Proximity Voice Chat)
+
+## Planned (Phase 2.1+)
+- **Phase 2.1:** WebRTC proximity voice chat (awaiting Phase 2.0 sign-off)
 - Remaining 7 entities (Toyol, Penanggal, Balan-Balan, Hantu Galah, Pelesit, Polong, Hantu Air)
 - Remaining 5 equipment items (Night Vision Camera, Motion Sensor, Audio Recorder, Photography Camera, consumables)
 - Additional maps (Abandoned School, Haunted Sabah Forest Road, Abandoned Hospital, Banana Plantation, Bornean Longhouse, Rubber Plantation)
 - Investigator, Nightmare & Malam Terkutuk difficulty modes
-- Human Malay/Sabah voice acting & individual hallucinations
+- Human Malay/Sabah voice acting & advanced progression

@@ -524,6 +524,17 @@ export class EquipmentManager {
     this.syncVisibility();
   }
 
+  setOwnedSlots(slots: EquipmentId[]): void {
+    this.ownedSlots = [...slots];
+    if (!this.activeSlot || !this.ownedSlots.includes(this.activeSlot)) {
+      this.activeSlot = this.ownedSlots[0] ?? null;
+    }
+    if (!this.ownedSlots.includes('spirit_radio')) {
+      this.radioOn = false;
+    }
+    this.syncVisibility();
+  }
+
   applyGraphicsSettings(quality: QualityPreset, shadowQuality: QualityPreset): void {
     this.qualityPreset = quality;
     const highTier = quality === 'high' || quality === 'ultra';

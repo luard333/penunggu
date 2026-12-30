@@ -5,18 +5,22 @@
 - **Language / Build**: TypeScript 7 + Vite 8.
 - **Physics**: `@dimforge/rapier3d-compat` (WASM initialized at boot; player capsule kinematic/dynamic controller, static world colliders, ramps for stairs, raycast LOS & interaction, dropped equipment rigid bodies).
 - **Audio**: Pure procedural Web Audio API (`PannerNode` HRTF spatialization, procedural `ConvolverNode` room reverb IRs, wall-occlusion `BiquadFilterNode`, dynamic tropical ambiance, rare silence drops, radio static/whisper synthesizer, menu drone soundtrack).
-- **Persistence**: `localStorage` for settings, RM, XP, completed cases, and unlocked dossier entries.
-- **Multiplayer Readiness**: `src/net/multiplayerStubs.ts` defines Phase 2 interfaces for Socket.IO server-authoritative sync and WebRTC proximity voice chat.
+- **Persistence**: `localStorage` for settings, RM, XP, completed cases, and unlocked dossier entries; `sessionStorage` for per-tab multiplayer `sessionId` reconnection tokens.
+- **Multiplayer**: Node.js + Socket.IO authoritative backend (`server/`) + `socket.io-client` frontend transport (`src/net/multiplayerClient.ts`) sharing typed protocol definitions (`src/net/protocol.ts`).
+- **Build & Code Splitting**: Vite 8 (`rolldownOptions.output.codeSplitting.groups`) splits `three-vendor`, `rapier-vendor`, and `net-vendor` from the main app bundle (`~86 KB` gzip).
 
 ## 2. Module Layout
 - `src/core/`: Types, EN/BM i18n, settings store, seeded PRNG, progression store.
-- `src/data/`: Data-driven ghost species DB, personality matrix, difficulty modifiers, contract generator, and `mapLayout.ts` (single source of truth for rooms, wall segments, openings, stairs, doors, light switches, hiding spots, nav waypoints, and occlusion segments).
-- `src/graphics/`: Procedural Canvas PBR texture synthesis (`textures.ts`) scaled by Texture Quality setting, instanced tropical foliage (`foliage.ts`), and `RUMAH TERBIAR` architecture/props/van builder (`kampungMap.ts`).
+- `src/data/`: Data-driven ghost species DB, personality matrix, difficulty modifiers, contract generator, and `mapLayout.ts` (single source of truth shared by both client and authoritative server for rooms, wall segments, openings, stairs, doors, light switches, hiding spots, nav waypoints, and occlusion segments).
+- `src/graphics/`: Procedural Canvas PBR texture synthesis (`textures.ts`), instanced tropical foliage (`foliage.ts`), `RUMAH TERBIAR` architecture/props/van builder (`kampungMap.ts`), and skinned GLB investigator avatar loader/animator (`investigatorAvatars.ts`).
 - `src/physics/`: Rapier3D-compat wrapper (`physicsWorld.ts`).
 - `src/audio/`: Spatial HRTF Web Audio engine (`audioEngine.ts`).
 - `src/gameplay/`: First-person controller, 3D handheld equipment with live `CanvasTexture` LCD displays, interaction raycaster, world-linked evidence engine, 10-state Ghost AI FSM with BFS waypoint pathfinding, and dynamic paranormal Event Director.
-- `src/ui/`: Minimal Cinematic Horror DOM overlay (HUD, Journal, Main Menu, Contract Prep, Equipment Inspector, Settings, Pause, Mission Result / Death Report).
-- `src/game/`: `GameApp` orchestrator, fixed-timestep simulation loop, menu cinematic camera, performance metrics sampler, and read-only QA state hook.
+- `src/net/`: Shared Socket.IO wire protocol (`protocol.ts`), resilient Socket.IO client with auto-rejoin & RTT tracking (`multiplayerClient.ts`).
+- `src/ui/`: Minimal Cinematic Horror DOM overlay (HUD, Journal, Main Menu, Multiplayer Lobby & Results, Contract Prep, Equipment Inspector, Settings, Pause, Mission Result / Death Report).
+- `src/game/`: `GameApp` orchestrator, fixed-timestep simulation loop, 3D lobby staging camera, multiplayer state interpolation, performance metrics sampler, and read-only QA state hook.
+- `server/src/`: Authoritative multiplayer server (`index.ts`), room & Ghost AI simulation (`gameRoom.ts`), geometric wall/door line-of-sight (`serverPhysics.ts`), and per-socket token-bucket rate limiter & input sanitizers (`rateLimiter.ts`).
+- `scripts/`: Procedural glTF 2.0 binary (`.glb`) skinned avatar generator (`generate_investigator_glbs.mjs`).
 
 ## 3. Lighting & Performance Strategy (Target: 60 FPS @ 1080p Medium, GTX 1650 Super)
 1. **Shadow Budget**: 1 directional moonlight shadow caster (`512` Low / `1024` Med / `2048` High). Flashlight casts shadows only on High/Ultra (`PCFSoftShadowMap` / `PCFShadowMap`). Room interior bulbs use no shadow maps — depth comes from ambient occlusion grime decals, vertex/canvas contrast, and raking flashlight speculars.
@@ -55,4 +59,12 @@
 States: `dormant`, `wandering`, `observing`, `stalking`, `interacting`, `investigating`, `manifesting`, `deceiving`, `hunting`, `recovering`.
 - Grid/waypoint graph built from every room center, doorway threshold, porch, front/rear steps, backyard, and side yard nodes.
 - Shortest path via BFS guarantees the ghost navigates cleanly through open doorways and stairs — never straight through walls.
-- Sensory inputs: Player line-of-sight raycast via Rapier (blocked by walls/closed doors/wardrobe doors), flashlight cone boost, footstep noise radius (sprint > walk > crouch), door/switch interactions, spirit radio calls, and repeated lingering.
+- Sensory inputs: Player line-of-sight raycast via Rapier (single-player) or `serverPhysics.ts` geometric segment intersection against `WALL_SEGMENTS` + closed `DOORS` (multiplayer), flashlight cone boost, footstep noise radius (sprint > walk > crouch), door/switch interactions, spirit radio calls, and repeated lingering.
+
+## 6. Phase 2.0 Multiplayer Architecture
+- **Separated Deployment:** Static frontend (`dist/` on GitHub Pages / CDN) connects over HTTPS/WSS (`VITE_MULTIPLAYER_URL`, `?server=`, or Lobby input) to a standalone Node.js + Socket.IO server (`server/` on Render, Railway, Fly.io, or VPS).
+- **Authoritative Server Tick & Snapshots:** `GameRoom` steps at `20 Hz` (`50 ms`) and broadcasts compact delta-friendly `world_snapshot` packets at `15 Hz` (`66 ms`). Clients send throttled `player_motion` updates at `15 Hz` independent of local rendering FPS (`30 / 45 / 60`).
+- **Secret Isolation:** `secretGhostId`, `secretPersonality`, `secretFavoriteRoom`, and true `secretEvidence` remain strictly private inside `GameRoom`. Only observable sensory data (EMF spikes, room temperatures, spirit radio responses, neutral manifestation position/visibility) is transmitted during gameplay; definitive ghost identity is revealed exclusively in `mission_results`.
+- **Individual Hallucinations:** Delivered via targeted `io.to(target.socketId).emit('personal_hallucination', ...)` — never broadcast to the room and never altering authoritative evidence.
+- **Remote Character & Flashlight Budget:** 4 skinned `.glb` avatars (`55–59 KB` each, 20 bones, 8 clips) cloned via `SkeletonUtils.clone` with `AnimationMixer` crossfade and snapshot interpolation. Remote flashlights use a lightweight additive volumetric beam cone with zero shadow maps on `mobile_perf`/`low`/`medium`, and add a non-shadow fill `PointLight` only on `high`/`ultra`.
+- **Connection Resilience & Security:** Per-socket token-bucket rate limiting, display-name/room-code sanitization, server-side dead-player action rejection, duplicate session eviction, 30-second reconnect grace period, automatic host migration, and empty-room garbage collection.

@@ -1,4 +1,4 @@
-import { SeededRng } from '../core/math';
+import { SeededRng } from '../core/math.ts';
 import type { DifficultyDef, EvidenceId, GhostProfile } from '../core/types';
 
 export interface ActiveEvidencePlan {
